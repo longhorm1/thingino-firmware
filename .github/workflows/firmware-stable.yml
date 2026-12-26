@@ -22,6 +22,7 @@ on:
           - figata
           - master
           - stable
+          - zeratul
       tg_disabled:
         type: boolean
         description: 'Disable Telegram notifications'

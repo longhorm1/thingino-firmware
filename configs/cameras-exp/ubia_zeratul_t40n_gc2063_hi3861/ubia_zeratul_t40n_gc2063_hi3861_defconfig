@@ -1,0 +1,24 @@
+# NAME: UBIA Zeratul (T40N, GC2063, Hi3861L, PTZ)
+# FRAG: soc-xburst2 core
+BR2_INGENIC_SOC_MODEL="t40n"
+FLASH_SIZE_MB=16
+BR2_SENSOR_1_NAME="gc2063"
+BR2_THINGINO_RMEM_MB=64
+BR2_PACKAGE_THINGINO_KOPT_DWC2=y
+BR2_PACKAGE_THINGINO_KOPT_DWC2_OTG=y
+# --- MMC: SD on MMC0 (13060000.msc), Hi3861 SDIO on MMC1 (13070000.msc) ---
+BR2_PACKAGE_THINGINO_KOPT_MMC=y
+BR2_PACKAGE_THINGINO_KOPT_MMC0=y
+BR2_PACKAGE_THINGINO_KOPT_MMC1=y
+# OPEN ITEM: MMC1_PB_1BIT patch is T31/3.10.14 (JZMMC V12). T40N uses ingenic-sdhci
+# on kernel 4.4.94. MMC1 SDIO host bring-up for Hi3861 must be ported from the stock
+# T40 setup (ingenic_sdhci_sdio.ko + DT) into thingino's 4.4.94 T40 kernel. See PORT-NOTES.md
+# --- WiFi: HiSilicon Hi3861 (HCC over SDIO + netlink daemon) ---
+BR2_PACKAGE_WIFI=y
+BR2_PACKAGE_WIFI_HI3861L=y
+# --- Camera features ---
+BR2_THINGINO_AUDIO=y
+BR2_THINGINO_SDCARD=y
+BR2_THINGINO_BUTTON=y
+# --- PTZ: pan + tilt steppers (+ zoom) via ingenic-sdk motor / thingino-motors ---
+BR2_THINGINO_MOTORS=y
