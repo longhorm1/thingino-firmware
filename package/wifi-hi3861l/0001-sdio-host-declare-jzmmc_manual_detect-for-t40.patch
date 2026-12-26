@@ -1,0 +1,17 @@
+--- a/hichannel/sdio/sdio_host.c
++++ b/hichannel/sdio/sdio_host.c
+@@ -20,7 +20,13 @@
+ #include <linux/mmc/sdio.h>
+ #include <linux/scatterlist.h>
+ 
+-#include <mach/jzmmc.h>
++/*
++ * T40 (xburst2, kernel 4.4.94) ships no <mach/jzmmc.h>. The sdhci-ingenic
++ * host driver EXPORT_SYMBOL's jzmmc_manual_detect(index, on) itself, so we
++ * just declare it here. This mirrors the stock UBIA T40 hichannel.ko, which
++ * imports the very same symbol from the ingenic_sdhci_sdio module.
++ */
++extern int jzmmc_manual_detect(int index, int on);
+ #include <soc/gpio.h>
+ 
+ #ifdef __cplusplus
