@@ -15,3 +15,14 @@
  #include <soc/gpio.h>
  
  #ifdef __cplusplus
+@@ -1045,7 +1051,9 @@
+         return -EINVAL;
+     }
+     /* Same sequence as the stock kernel: mux to rising-edge irq, then request. */
+-    jz_gpio_set_func(hi_irq_gpio, GPIO_INT_RE);
++    /* T40 jzgpio_set_func(port, func, pin-mask); decompose the linear gpio
++     * number (Ingenic GPIO_Px(n) = port*32 + n). Matches stock T40 .ko. */
++    jzgpio_set_func(hi_irq_gpio / 32, GPIO_INT_RE, 1UL << (hi_irq_gpio % 32));
+     ret = gpio_request_one(hi_irq_gpio, GPIOF_IN, PROC_NAME_GPIO_WLAN_WAKEUP_HOST);
+     if (ret) {
+         return ret;
