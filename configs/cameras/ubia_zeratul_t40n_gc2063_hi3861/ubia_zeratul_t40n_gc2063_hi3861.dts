@@ -94,8 +94,11 @@
 };
 
 &msc1 {
-	/* Hi3861L Wi-Fi: HCC-over-SDIO, 1-bit, non-removable, on MSC1 port B.
-	   Enabled for ubia_zeratul (stock had Hi3861 on 13070000.msc). */
+	/* Hi3861L Wi-Fi: HCC-over-SDIO, 1-bit, non-removable, on MSC1 PORT C.
+	   Matches stock UBIA DTB exactly: pinctrl = msc1_pc (GPC8-13), NOT
+	   msc1_pb. msc1_pb muxes the wrong GPB pins, so the chip never
+	   enumerates ("no card enumerated on MSC1"). Stock also sets
+	   ingenic,sdio_clk=<1>. No reset/power GPIO (chip is always powered). */
 	status = "okay";
 	pinctrl-names = "default";
 	cap-mmc-highspeed;
@@ -103,11 +106,12 @@
 	bus-width = <1>;
 	voltage-ranges = <1800 3300>;
 	non-removable;
+	ingenic,sdio_clk = <1>;
 
 	/* special property */
 	ingenic,wp-gpios = <0>;
 	ingenic,rst-gpios = <0>;
-	pinctrl-0 = <&msc1_pb>;
+	pinctrl-0 = <&msc1_pc>;
 };
 
 &mac0 {
