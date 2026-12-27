@@ -20,9 +20,9 @@
      }
      /* Same sequence as the stock kernel: mux to rising-edge irq, then request. */
 -    jz_gpio_set_func(hi_irq_gpio, GPIO_INT_RE);
-+    /* T40 jzgpio_set_func(port, func, pin-mask); decompose the linear gpio
-+     * number (Ingenic GPIO_Px(n) = port*32 + n). Matches stock T40 .ko. */
-+    jzgpio_set_func(hi_irq_gpio / 32, GPIO_INT_RE, 1UL << (hi_irq_gpio % 32));
++    /* Do NOT pre-arm the GPIO hw IRQ (stock jz_gpio_set_func(GPIO_INT_RE)).
++     * request_irq(gpio_to_irq(),TRIGGER_RISING) below sets edge+flow-handler
++     * atomically; pre-arming raced -> handle_percpu_devid_irq panic on 1st edge. */
      ret = gpio_request_one(hi_irq_gpio, GPIOF_IN, PROC_NAME_GPIO_WLAN_WAKEUP_HOST);
      if (ret) {
          return ret;
