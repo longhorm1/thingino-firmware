@@ -108,6 +108,13 @@
 	non-removable;
 	ingenic,sdio_clk = <1>;
 
+	/* PIO transfers (sdhci_ingenic: pio-mode => BROKEN_DMA|BROKEN_ADMA).
+	   The Hi3861L enumerates and answers CMD52 fine, but every CMD53 data
+	   transfer to func1 timed out (-ETIMEDOUT) under ADMA: oal_sdio_send_msg
+	   / oal_sdio_do_isr fail, hcc "send ready msg" never completes. ADMA is
+	   fine for the SD card on msc0; the Hi3861 SDIO data path needs PIO. */
+	pio-mode;
+
 	/* special property */
 	ingenic,wp-gpios = <0>;
 	ingenic,rst-gpios = <0>;
