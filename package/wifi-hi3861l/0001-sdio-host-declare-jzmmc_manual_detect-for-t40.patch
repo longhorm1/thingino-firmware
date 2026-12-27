@@ -1,3 +1,5 @@
+diff --git a/hichannel/sdio/sdio_host.c b/hichannel/sdio/sdio_host.c
+index 378d86f..0a93989 100644
 --- a/hichannel/sdio/sdio_host.c
 +++ b/hichannel/sdio/sdio_host.c
 @@ -20,7 +20,13 @@
@@ -15,14 +17,27 @@
  #include <soc/gpio.h>
  
  #ifdef __cplusplus
-@@ -1045,7 +1051,9 @@
+@@ -1044,8 +1050,8 @@ int oal_sdio_interrupt_register(oal_channel_stru *hi_sdio)
+         oam_error_log1("invalid WLAN_INT gpio %d", hi_irq_gpio);
          return -EINVAL;
      }
-     /* Same sequence as the stock kernel: mux to rising-edge irq, then request. */
+-    /* Same sequence as the stock kernel: mux to rising-edge irq, then request. */
 -    jz_gpio_set_func(hi_irq_gpio, GPIO_INT_RE);
-+    /* Do NOT pre-arm the GPIO hw IRQ (stock jz_gpio_set_func(GPIO_INT_RE)).
-+     * request_irq(gpio_to_irq(),TRIGGER_RISING) below sets edge+flow-handler
-+     * atomically; pre-arming raced -> handle_percpu_devid_irq panic on 1st edge. */
++    /* Request the gpio as input; the hw rising-edge mux is armed further down,
++     * only AFTER request_irq() has installed a proper flow handler. */
      ret = gpio_request_one(hi_irq_gpio, GPIOF_IN, PROC_NAME_GPIO_WLAN_WAKEUP_HOST);
      if (ret) {
          return ret;
+@@ -1066,6 +1072,12 @@ int oal_sdio_interrupt_register(oal_channel_stru *hi_sdio)
+         gpio_free(hi_irq_gpio);
+         return ret;
+     }
++    /* T40 jzgpio_set_func(port, func, pin-mask): arm the hw rising-edge irq
++     * NOW, after request_irq installed handle_edge_irq. Pre-arming before
++     * request_irq raced into handle_percpu_devid_irq and panicked on 4.4.94;
++     * omitting it entirely left the pin un-muxed so WLAN_INT never fired and
++     * the hcc ready handshake timed out. */
++    jzgpio_set_func(hi_irq_gpio / 32, GPIO_INT_RE, 1UL << (hi_irq_gpio % 32));
+ 
+     disable_irq(irq);
+     enable_irq(irq);
