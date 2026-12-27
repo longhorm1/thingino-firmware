@@ -108,12 +108,13 @@
 	non-removable;
 	ingenic,sdio_clk = <1>;
 
-	/* PIO transfers (sdhci_ingenic: pio-mode => BROKEN_DMA|BROKEN_ADMA).
-	   The Hi3861L enumerates and answers CMD52 fine, but every CMD53 data
-	   transfer to func1 timed out (-ETIMEDOUT) under ADMA: oal_sdio_send_msg
-	   / oal_sdio_do_isr fail, hcc "send ready msg" never completes. ADMA is
-	   fine for the SD card on msc0; the Hi3861 SDIO data path needs PIO. */
-	pio-mode;
+	/* ADMA, as stock. The func1 CMD53 timeout was a regression in the T40
+	   SDK 1.3.1 sdhci-ingenic driver (H20240802a), not a DT/pinmux issue:
+	   DT config, pinmux (msc1_pc), controller IRQ and the sw caps
+	   (0x276dc898) are identical to stock. It is fixed by reverting the
+	   driver to the SDK 1.1 version in
+	   package/all-patches/linux/4.4.94/t40/. pio-mode is NOT set (stock has
+	   none; the old driver uses ADMA). */
 
 	/* special property */
 	ingenic,wp-gpios = <0>;
