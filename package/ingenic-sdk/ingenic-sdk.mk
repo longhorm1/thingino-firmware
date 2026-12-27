@@ -456,5 +456,15 @@ define INGENIC_SDK_INSTALL_TARGET_CMDS
 	[ "$(BR2_THINGINO_AUDIO)" = "y" ] && $(INSTALL_AUDIO_SUPPORT)
 endef
 
+# GC2063 shares GalaxyCore silicon with GC2053 (same chip id 0x2053); the SDK
+# ships no gc2063 IQ tuning for t40, so reuse the gc2053 bin. Paired with the
+# gc2063.c sensor driver added via patch (clone of gc2053).
+define INGENIC_SDK_ADD_GC2063_IQ_T40
+	if [ -f $(@D)/sensor-iq/t40/gc2053.bin ] && [ ! -f $(@D)/sensor-iq/t40/gc2063.bin ]; then \
+		cp -a $(@D)/sensor-iq/t40/gc2053.bin $(@D)/sensor-iq/t40/gc2063.bin; \
+	fi
+endef
+INGENIC_SDK_POST_PATCH_HOOKS += INGENIC_SDK_ADD_GC2063_IQ_T40
+
 $(eval $(kernel-module))
 $(eval $(generic-package))
