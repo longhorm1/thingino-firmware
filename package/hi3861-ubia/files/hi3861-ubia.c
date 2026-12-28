@@ -19,7 +19,10 @@
  *
  * With -r it asks the MCU to switch the power off and on again, which is how
  * the stock application reboots. After a plain reboot(2) the Hi3861L no longer
- * enumerates on the SDIO bus and there is no Wi-Fi until the next power cycle.
+ * enumerates or no longer answers, and there is no Wi-Fi until the next power
+ * cycle. Several places call reboot -f directly, so the daemon also repairs
+ * this itself: when the chip stays silent after boot it asks for one power
+ * cycle. The marker file keeps a dead chip from causing a reboot loop.
  *
  * Left out on purpose:
  *  - the cloud: the device ID field is sent as zeros, and so is no ALIVE
@@ -69,11 +72,13 @@
 
 #define STATUS_RETRY_S   3
 #define CONNECT_RETRY_S  30
+#define NO_ANSWER_S      30	/* after start, then power cycle once */
 #define SILENCE_S        20	/* the chip reports about once a second */
 
 static const char *conf_path = "/etc/wpa_supplicant.conf";
 static const char *status_path = "/tmp/hi3861_status";
 static const char *mcu_path = "/dev/ttyS2";
+static const char *marker_path = "/etc/hi3861-ubia.cycled";
 
 static volatile sig_atomic_t stop;
 
@@ -86,6 +91,7 @@ static struct {
 	uint16_t adc;
 	uint8_t mac[6], ip[4], mask[4], gw[4], dns[4], dns2[4];
 	unsigned mcu_asked;
+	int answered;
 } st;
 
 static void on_signal(int sig)
@@ -247,6 +253,10 @@ static int handle_chip(const uint8_t *m, size_t len)
 {
 	if (len < 4)
 		return 0;
+	if (!st.answered) {
+		st.answered = 1;
+		unlink(marker_path);
+	}
 	switch (m[0]) {
 	case MSG_STATUS_RSP:
 		if (st.phase != PH_PROBE)
@@ -299,6 +309,21 @@ static int handle_chip(const uint8_t *m, size_t len)
 			       st.ip[0], st.ip[1], st.ip[2], st.ip[3]);
 		st.phase = PH_UP;
 	}
+	return 1;
+}
+
+/*
+ * The chip has not said a word since start. Returns 1 when a power cycle is
+ * worth trying: only once, until the chip answers again.
+ */
+static int claim_power_cycle(void)
+{
+	int fd = open(marker_path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+
+	if (fd < 0)
+		return 0;	/* tried already, or it cannot be recorded */
+	fsync(fd);
+	close(fd);
 	return 1;
 }
 
@@ -388,7 +413,7 @@ static int mcu_power_cycle(void)
 		mcu_send(fd, 0x98, (const uint8_t[]){ 0x00, 0x01 }, 2);
 		sleep(2);
 	}
-	fprintf(stderr, "no power cycle from the MCU; plain reboot, Wi-Fi will not come up\n");
+	fprintf(stderr, "the MCU did not cut the power\n");
 	return 1;
 }
 
@@ -433,7 +458,7 @@ int main(int argc, char **argv)
 	uint8_t msg[256];
 	char ssid[FIELD_LEN + 1], key[FIELD_LEN + 1];
 	long started, last_rx, last_tx = -1000, last_file = 0, a2_at;
-	int nl = -1, mcu, opt, no_conf_logged = 0, do_reboot = 0;
+	int nl = -1, mcu, opt, no_conf_logged = 0, do_reboot = 0, gave_up = 0;
 
 	while ((opt = getopt(argc, argv, "c:s:m:r")) != -1) {
 		switch (opt) {
@@ -499,6 +524,15 @@ int main(int argc, char **argv)
 		if (a2_at && t >= a2_at) {
 			mcu_send(mcu, 0xa2, (const uint8_t[]){ 0x00, 0x01 }, 2);
 			a2_at = 0;
+		}
+		if (!st.answered && !gave_up && mcu >= 0 && t - started > NO_ANSWER_S) {
+			gave_up = 1;
+			if (claim_power_cycle()) {
+				printf("no answer from the chip, power cycle\n");
+				mcu_power_cycle();
+			} else {
+				printf("no answer from the chip, power cycle did not help\n");
+			}
 		}
 		if (nl >= 0 && st.phase != PH_PROBE && t - last_rx > SILENCE_S) {
 			printf("no message from the chip for %d s\n", SILENCE_S);
