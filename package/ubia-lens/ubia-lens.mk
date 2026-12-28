@@ -17,6 +17,7 @@ define UBIA_LENS_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/ubia-lens $(TARGET_DIR)/usr/sbin/ubia-lens
 	$(INSTALL) -D -m 0755 $(@D)/ubia-ptz $(TARGET_DIR)/usr/sbin/ubia-ptz
 	$(INSTALL) -D -m 0755 $(@D)/S35ubia-lens $(TARGET_DIR)/etc/init.d/S35ubia-lens
+	$(INSTALL) -D -m 0755 $(@D)/S60ubia-focus $(TARGET_DIR)/etc/init.d/S60ubia-focus
 endef
 
 # thingino-onvif installs onvif.json with its own ranges and commands.

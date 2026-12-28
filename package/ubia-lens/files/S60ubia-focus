@@ -1,0 +1,28 @@
+#!/bin/sh
+# ubia-lens focuses as soon as there is video, while S59motor is still taking
+# the head to its stops. Focus again once the head has stood still for 3 s.
+
+settle() {
+	still=0
+	i=0
+	while [ "$still" -lt 3 ] && [ "$i" -lt 60 ]; do
+		sleep 1
+		i=$((i + 1))
+		if [ "$(motors -b 2>/dev/null)" = 1 ]; then still=0; else still=$((still + 1)); fi
+	done
+	logger -t ubia-focus "head still after $i s: $(ubia-lens af 2>&1)"
+}
+
+case "$1" in
+	start)
+		echo "Focusing once the head is still"
+		settle </dev/null >/dev/null 2>&1 &
+		;;
+	stop) ;;
+	*)
+		echo "Usage: $0 {start|stop}"
+		exit 1
+		;;
+esac
+
+exit 0
