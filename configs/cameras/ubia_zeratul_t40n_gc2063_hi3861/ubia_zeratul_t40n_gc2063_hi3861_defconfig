@@ -10,12 +10,10 @@ BR2_PACKAGE_THINGINO_KOPT_DWC2_OTG=y
 BR2_PACKAGE_THINGINO_KOPT_MMC=y
 BR2_PACKAGE_THINGINO_KOPT_MMC0=y
 BR2_PACKAGE_THINGINO_KOPT_MMC1=y
-# OPEN ITEM: MMC1_PB_1BIT patch is T31/3.10.14 (JZMMC V12). T40N uses ingenic-sdhci
-# on kernel 4.4.94. MMC1 SDIO host bring-up for Hi3861 must be ported from the stock
-# T40 setup (ingenic_sdhci_sdio.ko + DT) into thingino's 4.4.94 T40 kernel. See PORT-NOTES.md
 # --- WiFi: HiSilicon Hi3861 (HCC over SDIO + netlink daemon) ---
 BR2_PACKAGE_WIFI=y
 BR2_PACKAGE_WIFI_HI3861L=y
+BR2_PACKAGE_HI3861_UBIA=y
 # --- Camera features ---
 BR2_THINGINO_AUDIO=y
 BR2_THINGINO_SDCARD=y

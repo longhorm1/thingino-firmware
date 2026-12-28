@@ -11,6 +11,13 @@ if [ -f /run/hi3861d.hold ]; then
 	exit 0
 fi
 
+# UBIA cameras: their chip firmware does not understand hi3861d's messages.
+if [ -x /usr/sbin/hi3861-ubia ]; then
+	/usr/sbin/hi3861-ubia -c "$CONF" 2>&1 | logger -t hi3861-ubia
+	sleep 5
+	exit 0
+fi
+
 # hi3861d -c exits at once on a file without both fields; then run without it.
 if grep -q '^[[:space:]]*ssid=' "$CONF" 2>/dev/null &&
 	grep -q '^[[:space:]]*psk=' "$CONF" 2>/dev/null; then

@@ -25,7 +25,8 @@ WIFI_HI3861L_DEPENDENCIES = linux
 # Read by the WIFI_ADD_DRIVER template in package/wifi/wifi.mk.
 # S36wireless modprobes the driver; the driver reports the card to MSC1 itself.
 HI3861L_MODULE_NAME = hichannel
-HI3861L_MODULE_OPTS =
+# UBIA boards wire WLAN_INT to PC14 (GPIO 78), not the driver's default pin.
+HI3861L_MODULE_OPTS = $(if $(BR2_PACKAGE_HI3861_UBIA),hi_irq_gpio=78)
 
 WIFI_HI3861L_MODULE_SUBDIRS = hichannel
 WIFI_HI3861L_MODULE_MAKE_OPTS = \

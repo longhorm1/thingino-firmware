@@ -8,8 +8,11 @@ set -e
 f="$1"
 grep -q hi3861d-run "$f" && exit 0
 [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"
-cat >> "$f" <<'END'
+# UBIA cameras reboot through their power MCU instead.
+reboot_cmd=/usr/sbin/hi3861-reboot
+[ -x "${f%/etc/inittab}/usr/sbin/hi3861-ubia" ] && reboot_cmd="/usr/sbin/hi3861-ubia -r"
+cat >> "$f" <<END
 ::respawn:/usr/sbin/hi3861d-run
 ::respawn:/usr/sbin/hi3861-net
-::shutdown:/usr/sbin/hi3861-reboot
+::shutdown:$reboot_cmd
 END

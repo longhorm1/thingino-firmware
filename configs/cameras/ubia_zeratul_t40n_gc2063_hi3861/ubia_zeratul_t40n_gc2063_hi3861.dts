@@ -23,8 +23,11 @@
 	pinctrl-0 = <&uart1_pb>;
 };
 
+/* Power MCU (battery, PIR, PTZ), 9600 8E1: ttyS2. */
 &uart2 {
-	status = "disable";
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart2_pb>;
 };
 
 &i2c0 {
@@ -108,13 +111,9 @@
 	non-removable;
 	ingenic,sdio_clk = <1>;
 
-	/* ADMA, as stock. The func1 CMD53 timeout was a regression in the T40
-	   SDK 1.3.1 sdhci-ingenic driver (H20240802a), not a DT/pinmux issue:
-	   DT config, pinmux (msc1_pc), controller IRQ and the sw caps
-	   (0x276dc898) are identical to stock. It is fixed by reverting the
-	   driver to the SDK 1.1 version in
-	   package/all-patches/linux/4.4.94/t40/. pio-mode is NOT set (stock has
-	   none; the old driver uses ADMA). */
+	/* ADMA, as stock. bus-width = <1> needs kernel patch
+	   t40/0002-sdhci-ingenic-honour-1-bit-bus-width: without it the host
+	   ran the bus with 4 data lines and every CMD53 timed out. */
 
 	/* special property */
 	ingenic,wp-gpios = <0>;

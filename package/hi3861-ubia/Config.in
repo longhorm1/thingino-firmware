@@ -1,0 +1,7 @@
+config BR2_PACKAGE_HI3861_UBIA
+	bool "UBIA firmware on the Hi3861L"
+	help
+	  For UBIA (UBox) cameras. Their Hi3861L firmware speaks its own
+	  messages, so hi3861-ubia runs instead of hi3861d. It also answers
+	  the power MCU on ttyS2, which otherwise cuts the power after about
+	  300 seconds.

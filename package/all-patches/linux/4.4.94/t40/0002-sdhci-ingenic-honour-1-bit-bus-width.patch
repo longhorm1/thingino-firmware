@@ -1,0 +1,22 @@
+From: thingino <noreply@thingino>
+Subject: [PATCH] mmc: sdhci-ingenic: honour bus-width = <1>
+
+sdhci_add_host() adds MMC_CAP_4_BIT_DATA to every host that does not set
+SDHCI_QUIRK_FORCE_1_BIT_DATA, so a 1-bit bus from the device tree was run
+with 4 data lines. On the Zeratul board only D0 of MSC1 is wired to the
+Hi3861L, and every CMD53 failed with -ETIMEDOUT. The stock kernel sets the
+quirk in probe when neither the 4-bit nor the 8-bit cap was parsed.
+
+--- a/drivers/mmc/host/sdhci-ingenic.c	2026-12-28 12:36:04
++++ b/drivers/mmc/host/sdhci-ingenic.c	2026-12-28 12:36:04
+@@ -662,6 +662,10 @@
+ 		pm_runtime_get_noresume(&pdev->dev);
+ 		return ret;
+ 	}
++
++	/* sdhci_add_host() forces 4-bit unless told not to: obey bus-width. */
++	if (!(host->mmc->caps & (MMC_CAP_4_BIT_DATA | MMC_CAP_8_BIT_DATA)))
++		host->quirks |= SDHCI_QUIRK_FORCE_1_BIT_DATA;
+ 
+ 	ret = sdhci_add_host(host);
+ 	if (ret) {
