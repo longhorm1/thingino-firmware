@@ -1,0 +1,47 @@
+#!/bin/sh
+# hi3861-time: set the clock from the Date header of an HTTP answer.
+#
+# The Hi3861L in UBIA cameras keeps every UDP packet from source port 123 for
+# itself, so NTP answers never reach Linux. Most routers send the right time
+# in their HTTP answers; public servers are the fallback.
+# HI3861_TIME_URLS overrides the list.
+
+FALLBACK="http://deb.debian.org/ http://www.cloudflare.com/"
+
+log() { logger -t hi3861-time "$*"; }
+
+# Seconds since 1970 from the Date header of $1, empty if there is none.
+http_time() {
+	d=$(curl -sI -m 6 "$1" 2>/dev/null | tr -d '\r' | sed -n 's/^[Dd]ate: *//p' | head -n 1)
+	[ -n "$d" ] || return 1
+	date -u -D '%a, %d %b %Y %H:%M:%S' -d "$d" +%s 2>/dev/null
+}
+
+# A router that has lost its own clock starts in the past: never accept a
+# time before this system was built.
+built=$(sed -n 's/^BUILD_TIMESTAMP="\{0,1\}\([0-9]*\).*/\1/p' /etc/os-release | head -n 1)
+case "$built" in '' | *[!0-9]*) built=1767225600 ;; esac
+
+sync_once() {
+	gw=$(ip route 2>/dev/null | sed -n 's/^default via \([0-9.]*\).*/\1/p' | head -n 1)
+	[ -n "$gw" ] || return 1
+	for url in ${HI3861_TIME_URLS:-http://$gw/ $FALLBACK}; do
+		t=$(http_time "$url")
+		case "$t" in '' | *[!0-9]*) continue ;; esac
+		[ "$t" -ge "$built" ] || continue
+		off=$((t - $(date +%s)))
+		if [ "$off" -gt 1 ] || [ "$off" -lt -1 ]; then
+			date -u -s "@$t" >/dev/null || return 1
+			log "clock moved by $off s, source $url"
+		fi
+		touch /run/sync_success
+		return 0
+	done
+	return 1
+}
+
+[ "$1" = "-q" ] && { sync_once; exit $?; }
+
+while :; do
+	if sync_once; then sleep 3600; else sleep 10; fi
+done

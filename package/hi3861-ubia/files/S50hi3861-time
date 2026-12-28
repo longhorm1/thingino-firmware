@@ -1,0 +1,25 @@
+#!/bin/sh
+
+DAEMON="/usr/sbin/hi3861-time"
+PIDFILE="/run/hi3861-time.pid"
+
+case "$1" in
+	start)
+		echo "Starting HTTP time sync"
+		start-stop-daemon -S -b -m -p "$PIDFILE" -x "$DAEMON"
+		;;
+	stop)
+		start-stop-daemon -K -q -p "$PIDFILE" 2>/dev/null
+		rm -f "$PIDFILE"
+		;;
+	restart)
+		"$0" stop
+		"$0" start
+		;;
+	*)
+		echo "Usage: $0 {start|stop|restart}"
+		exit 1
+		;;
+esac
+
+exit 0

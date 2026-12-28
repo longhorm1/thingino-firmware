@@ -15,6 +15,8 @@ endef
 
 define HI3861_UBIA_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/hi3861-ubia $(TARGET_DIR)/usr/sbin/hi3861-ubia
+	$(INSTALL) -D -m 0755 $(@D)/hi3861-time $(TARGET_DIR)/usr/sbin/hi3861-time
+	$(INSTALL) -D -m 0755 $(@D)/S50hi3861-time $(TARGET_DIR)/etc/init.d/S50hi3861-time
 endef
 
 $(eval $(generic-package))
