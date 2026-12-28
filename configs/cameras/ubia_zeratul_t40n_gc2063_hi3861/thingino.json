@@ -10,15 +10,16 @@
   },
   "motors": {
     "gpio_invert": false,
-    "gpio_pan":  "TODO TODO TODO TODO",
-    "gpio_tilt": "TODO TODO TODO TODO",
+    "gpio_pan": "109 111 110 108",
+    "gpio_tilt": "107 112 105 106",
     "gpio_switch": -1,
     "homing": true,
     "is_spi": false,
-    "steps_pan":  "TODO (stock t40_motor hmaxstep)",
-    "steps_tilt": "TODO (stock t40_motor vmaxstep)",
+    "nolimits": true,
+    "steps_pan": 3200,
+    "steps_tilt": 1200,
     "speed_pan": 900,
     "speed_tilt": 900,
-    "presets": [ { "id": 0, "x": 0, "y": 0, "description": "Home" } ]
+    "presets": [ { "id": 0, "x": 1600, "y": 930, "description": "Home" } ]
   }
 }

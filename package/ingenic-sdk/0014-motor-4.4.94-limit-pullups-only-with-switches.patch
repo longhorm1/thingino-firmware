@@ -1,0 +1,33 @@
+From: longhorm1 <longhorm1@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 15:30:00 +0100
+Subject: [PATCH] motor (4.4.94): leave PC13/14/18 alone without limit switches
+
+motor_probe() always turns PC13, PC14 and PC18 into pulled-up inputs: the
+limit switch pins of the reference board. On a head without limit switches
+those pins can belong to another device. On the UBIA Zeratul PC14 is the
+Hi3861 WLAN interrupt, and loading the module would take Wi-Fi down.
+
+Touch them only when a limit switch GPIO is configured.
+---
+--- a/4.4.94/misc/motor/motor.c
++++ b/4.4.94/misc/motor/motor.c
+@@ -947,9 +947,16 @@
+ 		setup_timer(&motor->max_timer,
+ 			    gpio_keys_max_timer, (unsigned long)motor);
+ 	}
+-	jzgpio_set_func(GPIO_PORT_C,GPIO_PULL_UP,1<<13);
+-	jzgpio_set_func(GPIO_PORT_C,GPIO_PULL_UP,1<<14);
+-	jzgpio_set_func(GPIO_PORT_C,GPIO_PULL_UP,1<<18);
++	/*
++	 * Pull-ups for the limit switches of the reference board. Without limit
++	 * switches these pins belong to someone else (PC14 is the Wi-Fi
++	 * interrupt on the UBIA Zeratul), so leave them alone.
++	 */
++	if (hmin >= 0 || hmax >= 0 || vmin >= 0 || vmax >= 0) {
++		jzgpio_set_func(GPIO_PORT_C, GPIO_PULL_UP, 1 << 13);
++		jzgpio_set_func(GPIO_PORT_C, GPIO_PULL_UP, 1 << 14);
++		jzgpio_set_func(GPIO_PORT_C, GPIO_PULL_UP, 1 << 18);
++	}
+ 	ingenic_tcu_channel_to_virq(mdev->tcu);
+ 	mdev->run_step_irq = mdev->tcu->virq[0];
+ 	if (mdev->run_step_irq < 0) {
