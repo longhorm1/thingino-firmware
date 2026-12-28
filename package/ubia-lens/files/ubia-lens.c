@@ -8,11 +8,14 @@
  * The checksum is the low byte of 2 + command + the sum of the data; the
  * length is not part of it. All commands below are the stock application's.
  *
- * After homing the controller focuses by itself, but it needs somebody to look
- * at the picture: it asks for sharpness values (31), takes one about every
- * 30 ms (32) and says when it is done (33). They come from the ISP through
- * the rvd control socket. The controller does not refocus after a zoom, so
- * autofocus() does that with manual focus steps.
+ * After homing and after a zoom the controller tries to focus by itself and
+ * asks for sharpness values (31). It takes no other command until that is over,
+ * and with this lens its search does not settle, so it is called off (34) and
+ * autofocus() does the job with manual focus steps.
+ *
+ * The ISP's own sharpness metric rates a blurred picture above a sharp one when
+ * there is a lamp in view, so sharpness is worked out here, from raw frames of
+ * the preview stream (640x360, about 40 ms each).
  *
  * Without -d the arguments are sent to the running daemon:
  *   status | home | af | zoom POS | focus STEPS | ircut 0|1
@@ -33,8 +36,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define CMD_FV_START   0x31	/* from the lens: send sharpness values */
-#define CMD_FV         0x32
+#define CMD_FV_START   0x31	/* from the lens: arrived, wants sharpness values */
 #define CMD_FV_DONE    0x33	/* from the lens */
 #define CMD_FV_ABORT   0x34
 #define CMD_HOME       0x36
@@ -42,25 +44,28 @@
 #define CMD_FOCUS_UP   0x46
 #define CMD_FOCUS_DOWN 0x47
 #define CMD_ZOOM_MAX   0x53
-#define CMD_ZOOM_POS   0x56	/* from the lens, while the zoom moves */
+#define CMD_ZOOM_RATIO 0x56	/* from the lens, while the zoom moves: 10 is 1.0x */
 #define CMD_VERSION    0x61
 #define CMD_STATE      0x62
 #define CMD_IRCUT      0x64
 
-#define FV_PERIOD_MS   33
-#define FV_LIMIT_MS    15000
-#define HOME_LIMIT_MS  25000
-#define ZOOM_LIMIT_MS  12000
+#define MOVE_LIMIT_MS  15000
+#define DONE_LIMIT_MS  2500
 
-/* Focus travel is about 240 steps; both ends stop the motor safely. */
+/*
+ * Focus travel is about 240 steps. A move that would pass an end is ignored
+ * as a whole, so long ways are made of short moves.
+ */
 #define FOCUS_TRAVEL   300
-#define COARSE         20
-#define FINE           5
-#define SETTLE_MS      250
+#define COARSE         15
+#define FINE           4
+#define STEP_MS        3
+#define SETTLE_MS      130
 
 static const char *tty_path = "/dev/ttyS3";
 static const char *rvd_path = "/run/rss/rvd.sock";
 static const char *sock_path = "/run/ubia-lens.sock";
+static const char *frame_path = "/run/ubia-lens.yuv";
 
 static int tty = -1;
 static volatile sig_atomic_t stop;
@@ -69,14 +74,15 @@ static struct {
 	int answered;
 	int version;
 	int zoom_max;
-	int zoom;		/* -1: not known */
-	int feeding;		/* the lens wants sharpness values */
-	int fv_done;
-	long long feed_since;
+	int zoom;		/* the position asked for, -1: not known */
+	int ratio;		/* tenths */
+	int arrived;
+	int done;
 	uint8_t rx[64];
 	size_t rx_len;
-	uint32_t last_fv;
-} lens = { .zoom_max = 761, .zoom = -1 };
+} lens = { .zoom_max = 761, .zoom = -1, .ratio = 10 };
+
+static int verbose;
 
 static void on_signal(int sig)
 {
@@ -126,16 +132,14 @@ static void lens_handle(uint8_t cmd, const uint8_t *d, uint8_t len)
 	lens.answered = 1;
 	switch (cmd) {
 	case CMD_FV_START:
-		if (!lens.feeding)
-			lens.feed_since = now_ms();
-		lens.feeding = 1;
+		lens.arrived = 1;
+		lens_send(CMD_FV_ABORT, NULL, 0);
 		break;
 	case CMD_FV_DONE:
-		lens.feeding = 0;
-		lens.fv_done = 1;
+		lens.done = 1;
 		break;
-	case CMD_ZOOM_POS:
-		lens.zoom = v;
+	case CMD_ZOOM_RATIO:
+		lens.ratio = v;
 		break;
 	case CMD_ZOOM_MAX:
 		if (v)
@@ -176,7 +180,7 @@ static void lens_parse(const uint8_t *b, size_t n)
 	}
 }
 
-/* ---- sharpness from the ISP ---- */
+/* ---- sharpness ---- */
 
 static int read_full(int fd, void *buf, size_t n)
 {
@@ -211,60 +215,151 @@ static int unix_connect(const char *path, int timeout_ms)
 	return fd;
 }
 
+/*
+ * How sharp the best half a percent of the picture is, in hundredths of a grey
+ * level: the second derivative of 5x5 means, which smooth gradients do not
+ * have, less what noise alone would give. Overexposed areas and their
+ * surroundings are left out, and so are the rows with the overlay text.
+ */
+#define BOX      5
+#define STEP     6
+#define MARGIN_X 8
+#define MARGIN_Y 24
+#define GLARE    235
+#define GLARE_R  8
+#define CLEAR_PEAK 1000
+#define MAX_W    1024
+#define MAX_H    1024
+
+static uint32_t sharpness(const uint8_t *y, int w, int h)
+{
+	static uint32_t hist[2 * BOX * BOX * 255 + 1];
+	static uint16_t box[2 * STEP + 1][MAX_W];	/* rows of 5x5 sums */
+	static uint16_t col[MAX_W];
+	static int glare[MAX_W];			/* last row with glare near */
+	const int r = BOX / 2, reach = STEP + GLARE_R;
+	uint32_t total = 0, seen = 0, top, taken = 0, median = 0;
+	uint64_t sum = 0;
+	int first = MARGIN_Y, last = h - MARGIN_Y, left = MARGIN_X, right = w - MARGIN_X;
+
+	if (w > MAX_W || h > MAX_H || right - left < 64 || last - first < 64)
+		return 0;
+	memset(hist, 0, sizeof(hist));
+	memset(col, 0, sizeof(col));
+	for (int x = 0; x < w; x++)
+		glare[x] = -MAX_H;
+
+	/* row: the newest one read; the point judged lies STEP + r above it. */
+	for (int row = first; row < last; row++) {
+		const uint8_t *p = y + row * w;
+		uint16_t *b = box[(row - first) % (2 * STEP + 1)];
+		unsigned s = 0;
+		int c = row - r - STEP;
+
+		for (int x = left; x < right; x++) {
+			col[x] += p[x];
+			if (row - first >= BOX)
+				col[x] -= p[x - BOX * w];
+			if (p[x] > GLARE)
+				for (int i = x - reach < left ? left : x - reach;
+				     i <= x + reach && i < right; i++)
+					glare[i] = row;
+		}
+		for (int x = left; x < right; x++) {
+			s += col[x];
+			if (x - left >= BOX)
+				s -= col[x - BOX];
+			if (x - left >= BOX - 1)
+				b[x - r] = s;
+		}
+		if (row - first < BOX - 1 + 2 * STEP)
+			continue;
+		const uint16_t *up = box[(row - first + 1) % (2 * STEP + 1)];
+		const uint16_t *mid = box[(row - first + 1 + STEP) % (2 * STEP + 1)];
+
+		for (int x = left + r + STEP; x < right - r - STEP; x++) {
+			int h2, v2;
+
+			if (glare[x] >= c - reach)
+				continue;
+			h2 = abs(2 * mid[x] - mid[x - STEP] - mid[x + STEP]);
+			v2 = abs(2 * mid[x] - up[x] - b[x]);
+			hist[h2 > v2 ? h2 : v2]++;
+			total++;
+		}
+	}
+	top = total / 200;
+	if (!top)
+		return 0;
+	while (seen + hist[median] <= total / 2)
+		seen += hist[median++];
+	for (int i = 2 * BOX * BOX * 255; i >= 0 && taken < top; i--) {
+		uint32_t n = hist[i] < top - taken ? hist[i] : top - taken;
+
+		sum += (uint64_t)n * i;
+		taken += n;
+	}
+	sum = sum * 100 / top;
+	return sum > median * 350u ? (sum - median * 350u) / (BOX * BOX) : 0;
+}
+
+static int json_int(const char *s, const char *key)
+{
+	const char *p = strstr(s, key);
+
+	return p ? atoi(p + strlen(key)) : 0;
+}
+
+/* The sharpness of the next frame: 1 for a flat picture, so never 0. */
 static int get_fv(uint32_t *fv)
 {
-	static const char req[] = "\0\020{\"cmd\":\"get-af\"}";
+	static uint8_t frame[MAX_W * MAX_H];
 	uint8_t hdr[2];
-	char resp[512], *p;
-	int ret = -1, fd = unix_connect(rvd_path, 500);
+	char buf[512];
+	int ret = -1, w, h, n, fd = unix_connect(rvd_path, 2000);
 	size_t len;
 
 	if (fd < 0)
 		return -1;
-	if (write(fd, req, sizeof(req) - 1) == (ssize_t)sizeof(req) - 1 &&
-	    !read_full(fd, hdr, 2)) {
+	n = snprintf(buf + 2, sizeof(buf) - 2,
+		     "{\"cmd\":\"save\",\"format\":\"raw\",\"channel\":1,\"file\":\"%s\"}",
+		     frame_path);
+	buf[0] = n >> 8;
+	buf[1] = n;
+	if (write(fd, buf, n + 2) == n + 2 && !read_full(fd, hdr, 2)) {
 		len = hdr[0] << 8 | hdr[1];
-		if (len < sizeof(resp) && !read_full(fd, resp, len)) {
-			resp[len] = 0;
-			p = strstr(resp, "\"af\":");
-			if (p) {
-				*fv = strtoul(p + 5, NULL, 10);
-				lens.last_fv = *fv;
-				ret = 0;
-			}
+		if (len < sizeof(buf) && !read_full(fd, buf, len)) {
+			buf[len] = 0;
+			ret = strstr(buf, "\"status\":\"ok\"") ? 0 : -1;
 		}
 	}
 	close(fd);
-	return ret;
+	if (ret)
+		return -1;
+	w = json_int(buf, "\"width\":");
+	h = json_int(buf, "\"height\":");
+	fd = open(frame_path, O_RDONLY);
+	if (fd < 0)
+		return -1;
+	ret = w > 0 && h > 0 && w <= MAX_W && h <= MAX_H ? read_full(fd, frame, w * h) : -1;
+	close(fd);
+	unlink(frame_path);
+	if (ret)
+		return -1;
+	*fv = sharpness(frame, w, h) + 1;
+	return 0;
 }
 
-/* Serves the lens for ms milliseconds, or until *until is set. */
+/* Listens to the lens for ms milliseconds, or until *until is set. */
 static void pump(int ms, const int *until)
 {
-	long long end = now_ms() + ms, next_fv = 0;
+	long long end = now_ms() + ms;
 
 	do {
 		struct pollfd p = { .fd = tty, .events = POLLIN };
-		long long now = now_ms();
-		long long wait = end - now;
+		long long wait = end - now_ms();
 		uint8_t b[64];
-		uint32_t fv;
 
-		if (lens.feeding) {
-			if (now - lens.feed_since > FV_LIMIT_MS) {
-				lens_send(CMD_FV_ABORT, NULL, 0);
-				lens.feeding = 0;
-			} else if (now >= next_fv) {
-				if (!get_fv(&fv)) {
-					uint8_t d[8] = { fv, fv >> 8, fv >> 16, fv >> 24 };
-
-					lens_send(CMD_FV, d, 8);
-				}
-				next_fv = now + FV_PERIOD_MS;
-			}
-			if (wait > 5)
-				wait = 5;
-		}
 		if (poll(&p, 1, wait > 0 ? (int)wait : 0) > 0) {
 			ssize_t n = read(tty, b, sizeof(b));
 
@@ -280,91 +375,114 @@ static void pump(int ms, const int *until)
 
 static void focus(int steps)
 {
-	if (steps)
-		lens_send16(steps > 0 ? CMD_FOCUS_UP : CMD_FOCUS_DOWN, abs(steps));
-	pump(SETTLE_MS + abs(steps) * 3, NULL);
-}
+	while (steps && !stop) {
+		int n = abs(steps) > COARSE ? COARSE : abs(steps);
 
-static int measure(uint32_t *out)
-{
-	uint32_t a, b;
-
-	if (get_fv(&a))
-		return -1;
-	pump(45, NULL);		/* the next frame */
-	if (get_fv(&b))
-		return -1;
-	*out = a / 2 + b / 2;
-	return 0;
+		lens_send16(steps > 0 ? CMD_FOCUS_UP : CMD_FOCUS_DOWN, n);
+		pump(20 + n * STEP_MS, NULL);
+		steps += steps > 0 ? -n : n;
+	}
+	pump(SETTLE_MS, NULL);
 }
 
 /*
- * Runs up from the lower end in coarse steps, then around the best one in fine
- * steps. The end of travel is the reference, so lost steps cannot add up.
+ * Goes up in steps until the picture has clearly been sharper before. Returns
+ * how many steps ago that was, or -1.
+ */
+static int scan(int step, int count, int past, uint32_t *best)
+{
+	uint32_t fv;
+	int i, best_i = 0;
+
+	*best = 0;
+	for (i = 0; ; i++) {
+		if (get_fv(&fv))
+			return -1;
+		if (verbose)
+			printf(" %u", (unsigned)fv);
+		if (fv > *best) {
+			*best = fv;
+			best_i = i;
+		}
+		if (stop || i >= count ||
+		    (*best > CLEAR_PEAK && i - best_i >= past && fv < *best / 10 * 7))
+			break;
+		focus(step);
+	}
+	if (verbose)
+		printf(" : best %u, %d back\n", (unsigned)*best, i - best_i);
+	return i - best_i;
+}
+
+/*
+ * From the lower end up in coarse steps, around the best place in fine ones,
+ * and then back to it until the picture is as sharp as it was: counting steps
+ * alone would not do, the gears have play and moves at the ends get lost.
  */
 static int autofocus(uint32_t *result)
 {
-	uint32_t fv, best = 0;
-	int at, best_at = 0;
+	uint32_t best;
+	int back;
 
 	focus(-FOCUS_TRAVEL);
-	for (at = 0; ; at += COARSE) {
-		if (measure(&fv))
-			return -1;
-		if (fv > best) {
-			best = fv;
-			best_at = at;
-		} else if (at - best_at >= 4 * COARSE && fv < best / 2) {
-			break;
-		}
-		if (stop || at >= FOCUS_TRAVEL)
-			break;
-		focus(COARSE);
-	}
-	if (!best)
+	back = scan(COARSE, FOCUS_TRAVEL / COARSE, 4, &best);
+	if (back < 0)
 		return -1;
-	focus(-FOCUS_TRAVEL);
-	at = best_at > COARSE ? best_at - COARSE : 0;
-	focus(at);
-	best = 0;
-	for (int end = best_at + COARSE; ; at += FINE) {
-		if (measure(&fv))
-			return -1;
-		if (fv > best) {
-			best = fv;
-			best_at = at;
+	focus(-(back + 2) * COARSE);
+	back = scan(FINE, 4 * COARSE / FINE, 5, &best);
+	if (back < 0)
+		return -1;
+	/* A grainy frame can hide the best place, so ask for less each time. */
+	for (int percent = 93; ; percent -= 8) {
+		int i;
+
+		focus(-(back + 4) * FINE);
+		for (i = 0; ; i++) {
+			if (get_fv(result))
+				return -1;
+			if (verbose)
+				printf(" %u", (unsigned)*result);
+			if (stop || *result >= best / 100 * percent) {
+				if (verbose)
+					printf(" : final, %d%%\n", percent);
+				return 0;
+			}
+			if (i >= back + 8)
+				break;
+			focus(FINE);
 		}
-		if (stop || at >= end)
-			break;
-		focus(FINE);
+		if (percent < 70)
+			return -1;
+		back = i - 4;	/* down again to where this try began */
 	}
-	focus(best_at - at);
-	return measure(result);
 }
 
 static int zoom_to(int pos)
 {
-	long long end = now_ms() + ZOOM_LIMIT_MS;
-
 	if (pos < 0 || pos > lens.zoom_max)
 		return -1;
 	if (pos == lens.zoom)
 		return 0;
+	lens.arrived = 0;
 	lens_send16(CMD_ZOOM_TO, pos);
-	while (!stop && lens.zoom != pos && now_ms() < end)
-		pump(50, NULL);
-	return lens.zoom == pos ? 0 : -1;
+	pump(MOVE_LIMIT_MS, &lens.arrived);
+	lens.zoom = lens.arrived ? pos : -1;
+	pump(200, NULL);
+	return lens.arrived ? 0 : -1;
 }
 
-/* Homes the lens; the controller then focuses with the values we feed it. */
 static int home(void)
 {
-	lens.fv_done = 0;
-	lens.feeding = 0;
+	/* It may still be focusing after a restart of this program. */
+	lens.done = 0;
+	lens_send(CMD_FV_ABORT, NULL, 0);
+	pump(DONE_LIMIT_MS, &lens.done);
+	lens.arrived = lens.done = 0;
 	lens_send(CMD_HOME, NULL, 0);
-	pump(HOME_LIMIT_MS, &lens.fv_done);
-	if (!lens.fv_done)
+	pump(MOVE_LIMIT_MS, &lens.arrived);
+	if (!lens.arrived)
 		return -1;
+	pump(DONE_LIMIT_MS, &lens.done);
 	lens.zoom = 0;
 	return 0;
 }
@@ -379,12 +497,12 @@ static void answer(int fd, const char *req)
 		if (get_fv(&fv))
 			fv = 0;
 		snprintf(out, sizeof(out),
-			 "LENS=%s\nVERSION=0x%02x\nZOOM=%d\nZOOM_MAX=%d\nFOCUSING=%d\nSHARPNESS=%u\n",
+			 "LENS=%s\nVERSION=0x%02x\nZOOM=%d\nZOOM_MAX=%d\nRATIO=%d.%d\nSHARPNESS=%u\n",
 			 lens.answered ? "ok" : "silent", lens.version, lens.zoom,
-			 lens.zoom_max, lens.feeding, (unsigned)fv);
+			 lens.zoom_max, lens.ratio / 10, lens.ratio % 10, (unsigned)fv);
 	} else if (!strcmp(req, "home")) {
 		if (!home())
-			snprintf(out, sizeof(out), "ok sharpness %u\n", (unsigned)lens.last_fv);
+			strcpy(out, "ok\n");
 	} else if (!strcmp(req, "af")) {
 		if (!autofocus(&fv))
 			snprintf(out, sizeof(out), "ok sharpness %u\n", (unsigned)fv);
@@ -457,8 +575,7 @@ static int serve(void)
 	if (!stop) {
 		int ret = home();
 
-		printf("homing %s, sharpness %u\n", ret ? "failed" : "done",
-		       (unsigned)lens.last_fv);
+		printf("homing %s\n", ret ? "failed" : "done");
 		ret = autofocus(&fv);
 		printf("focus %s, sharpness %u\n", ret ? "failed" : "done", (unsigned)fv);
 	}
@@ -469,14 +586,10 @@ static int serve(void)
 			{ .fd = ls, .events = POLLIN },
 		};
 
-		if (lens.feeding)
-			pump(HOME_LIMIT_MS, &lens.fv_done);
 		if (poll(p, 2, -1) <= 0)
 			continue;
-		if (p[0].revents) {
-			lens.fv_done = 0;
+		if (p[0].revents)
 			pump(0, NULL);
-		}
 		if (p[1].revents) {
 			struct timeval tv = { 1, 0 };
 			char req[64];
@@ -528,12 +641,14 @@ int main(int argc, char **argv)
 {
 	int c, daemon = 0;
 
-	while ((c = getopt(argc, argv, "+dt:r:s:")) != -1) {
+	while ((c = getopt(argc, argv, "+dvt:r:s:f:")) != -1) {
 		switch (c) {
 		case 'd': daemon = 1; break;
+		case 'v': verbose = 1; break;
 		case 't': tty_path = optarg; break;
 		case 'r': rvd_path = optarg; break;
 		case 's': sock_path = optarg; break;
+		case 'f': frame_path = optarg; break;
 		default: return 2;
 		}
 	}
