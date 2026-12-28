@@ -15,7 +15,16 @@ endef
 
 define UBIA_LENS_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/ubia-lens $(TARGET_DIR)/usr/sbin/ubia-lens
+	$(INSTALL) -D -m 0755 $(@D)/ubia-ptz $(TARGET_DIR)/usr/sbin/ubia-ptz
 	$(INSTALL) -D -m 0755 $(@D)/S35ubia-lens $(TARGET_DIR)/etc/init.d/S35ubia-lens
 endef
+
+# thingino-onvif installs onvif.json with its own ranges and commands.
+define UBIA_LENS_ONVIF_PTZ
+	if [ -f $(TARGET_DIR)/etc/onvif.json ]; then \
+		sed -i -f $(UBIA_LENS_PKGDIR)/files/onvif-ptz.sed $(TARGET_DIR)/etc/onvif.json; \
+	fi
+endef
+UBIA_LENS_TARGET_FINALIZE_HOOKS += UBIA_LENS_ONVIF_PTZ
 
 $(eval $(generic-package))

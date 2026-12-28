@@ -1,0 +1,74 @@
+#!/bin/sh
+# ubia-ptz: what ONVIF calls to move the head (motors) and the zoom (ubia-lens).
+#
+#   abs X Y Z | rel DX DY DZ | pos | moving | stop WHAT | in | out | home | sethome
+#
+# ONVIF has one command line for pan, tilt and zoom, and sends 0 for whatever
+# the request left out. The ranges in onvif.json therefore start at 1, which
+# leaves 0 free to mean "stay" in abs.
+#
+# A zoom takes about ten seconds, focusing included, so it runs in the
+# background. The lens cannot be stopped on the way; a newer target replaces
+# the ones still waiting.
+
+ZOOM_MAX=761
+ZOOM_STEP=127
+TARGET=/run/ubia-ptz.zoom
+LOCK=/run/ubia-ptz.lock
+
+int() { printf '%.0f' "${1:-0}" 2>/dev/null || echo 0; }
+
+zoom_now() {
+	z=
+	if flock -n "$LOCK" true; then
+		z=$(timeout 1 ubia-lens status 2>/dev/null | sed -n 's/^ZOOM=\([0-9][0-9]*\)$/\1/p')
+	fi
+	[ -n "$z" ] || z=$(cat "$TARGET" 2>/dev/null)
+	echo "${z:-0}"
+}
+
+zoom_to() {
+	z=$1
+	[ "$z" -ge 0 ] || z=0
+	[ "$z" -le "$ZOOM_MAX" ] || z=$ZOOM_MAX
+	echo "$z" >"$TARGET"
+	setsid "$0" zoomjob "$z" </dev/null >/dev/null 2>&1 &
+}
+
+case "$1" in
+	abs)
+		x=$(int "$2") y=$(int "$3") z=$(int "$4")
+		set --
+		[ "$x" -gt 0 ] && set -- "$@" -x "$x"
+		[ "$y" -gt 0 ] && set -- "$@" -y "$y"
+		[ $# -gt 0 ] && motors -d h "$@"
+		# 1 is the widest position, which the lens calls 0
+		[ "$z" -eq 1 ] && z=0 && zoom_to 0
+		[ "$z" -gt 1 ] && zoom_to "$z"
+		;;
+	rel)
+		x=$(int "$2") y=$(int "$3") z=$(int "$4")
+		[ "$x" -ne 0 ] || [ "$y" -ne 0 ] && motors -d g -x "$x" -y "$y"
+		[ "$z" -ne 0 ] && zoom_to $(($(zoom_now) + z))
+		;;
+	in) zoom_to $(($(zoom_now) + ZOOM_STEP)) ;;
+	out) zoom_to $(($(zoom_now) - ZOOM_STEP)) ;;
+	zoomjob)
+		exec 9>"$LOCK"
+		flock 9
+		[ "$(cat "$TARGET" 2>/dev/null)" = "$2" ] || exit 0
+		ubia-lens zoom "$2" 9>&- || logger -t ubia-ptz "zoom to $2 failed"
+		;;
+	pos) echo "$(motors -p),$(zoom_now)" ;;
+	moving)
+		if [ "$(motors -b)" = 1 ] || ! flock -n "$LOCK" true; then echo 1; else echo 0; fi
+		;;
+	stop) [ "$2" = zoom ] || motors -d s ;;
+	home) ptz_presets 0 ;;
+	sethome) ptz_presets -a 0 "" ;;
+	*)
+		echo "Usage: $0 abs X Y Z | rel DX DY DZ | pos | moving | stop WHAT | in | out | home | sethome" >&2
+		exit 1
+		;;
+esac
+exit 0
