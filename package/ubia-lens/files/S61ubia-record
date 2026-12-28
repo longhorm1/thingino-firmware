@@ -32,7 +32,7 @@ config() {
 				print "segment_minutes = 5"
 				print "min_free_mb = 2000"
 				print "sync_interval_ms = 10000"
-				print "write_buffer_kb = 512"
+				print "write_buffer_kb = 1024"
 			}' /etc/raptor.conf >$CONF
 	)
 }
@@ -41,7 +41,8 @@ watch() {
 	while :; do
 		if ready && ! pidof rmr >/dev/null; then
 			config
-			rmr -f -c $CONF </dev/null >/dev/null 2>&1 &
+			# Late for the ring means a second of video is gone.
+			nice -n -10 rmr -f -c $CONF </dev/null >/dev/null 2>&1 &
 			logger -t ubia-record "recording to $CARD"
 		fi
 		sleep 10

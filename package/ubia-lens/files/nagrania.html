@@ -108,10 +108,10 @@ button[aria-pressed=true] { background:var(--on); border-color:var(--on); color:
     teraz = p;
     const url = CGI + 'file=' + $('dzien').value + '/' + p + obiektyw + '.mp4';
     film.src = url;
-    film.addEventListener('loadedmetadata', () => {
+    film.onloadedmetadata = () => {
       film.playbackRate = +$('tempo').value;
       if (od > 0) film.currentTime = od;
-    }, { once: true });
+    };
     film.play().catch(() => {});
     $('co').textContent = $('dzien').value + ', ' + pora(p) + (obiektyw ? ', nieruchoma' : ', ruchoma');
     $('pobierz').href = url;

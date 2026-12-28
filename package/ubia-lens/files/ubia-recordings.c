@@ -158,15 +158,15 @@ static int make_index(int fd)
 	static uint8_t moof[65536];
 	uint8_t h[8], *ref = idx.sidx + SIDX_HEAD;
 	int64_t pos = 0, start = 0;
-	uint32_t timescale = 90000, dur = 0;
+	int64_t since = 0, until = 0;	/* time of the group: from its start, to its end */
 	int refs = 0;
 
 	idx.head = 0;
 	idx.end = 0;
 	while (pread(fd, h, 8, pos) == 8) {
-		const uint8_t *traf, *run;
-		uint32_t size = get32(h), n, count, d = 0;
-		int64_t next;
+		const uint8_t *traf, *run, *when;
+		uint32_t size = get32(h), n, len, count;
+		int64_t next, now;
 
 		if (size < 8)
 			break;
@@ -185,38 +185,49 @@ static int make_index(int fd)
 		if (next > idx.file_size)
 			break;
 
-		/* Video comes first in every fragment. */
-		traf = box(moof + 8, size - 8, "traf", &n);
-		run = traf ? box(traf, n, "trun", &n) : NULL;
-		if (!run || n < 24 || (get32(run) & 0xffffff) != 0xf01)
+		/* Video comes first, but now and then there is only sound. */
+		traf = box(moof + 8, size - 8, "traf", &len);
+		run = traf ? box(traf, len, "trun", &n) : NULL;
+		if (!run || n < 4)
+			return -1;
+		if ((get32(run) & 0xffffff) == 0x301) {
+			idx.end = pos = next;
+			continue;
+		}
+		if ((get32(run) & 0xffffff) != 0xf01 || n < 28)
 			return -1;
 		count = get32(run + 4);
 		if (count > (n - 12) / 16)
 			return -1;
-		for (uint32_t i = 0; i < count; i++)
-			d += get32(run + 12 + 16 * i);
+		when = box(traf, len, "tfdt", &len);
+		if (!when || len < 12 || when[0] != 1)
+			return -1;
+		now = (int64_t)get32(when + 4) << 32 | get32(when + 8);
 
-		if (!(get32(run + 20) & 0x10000) && pos > start) {
+		/* Frames may be missing, so go by the times, not by what adds up. */
+		if (!(get32(run + 20) & 0x10000) && until) {
 			if (refs == MAX_REFS - 1)
 				return -1;
-			ref = put32(put32(put32(ref, pos - start), dur), 0x90000000);
+			ref = put32(put32(put32(ref, pos - start), now - since), 0x90000000);
 			refs++;
 			start = pos;
-			dur = 0;
+			since = now;
 		}
-		dur += d;
+		until = now;
+		for (uint32_t i = 0; i < count; i++)
+			until += get32(run + 12 + 16 * i);
 		idx.end = pos = next;
 	}
-	if (idx.end <= start)
+	if (idx.end <= start || until <= since)
 		return -1;
-	ref = put32(put32(put32(ref, idx.end - start), dur), 0x90000000);
+	ref = put32(put32(put32(ref, idx.end - start), until - since), 0x90000000);
 	refs++;
 
 	idx.len = ref - idx.sidx;
 	ref = put32(idx.sidx, idx.len);
 	memcpy(ref, "sidx", 4);
 	ref = put32(ref + 4, 1u << 24);
-	ref = put32(put32(ref, 1), timescale);
+	ref = put32(put32(ref, 1), 90000);	/* rmr's clock */
 	ref = put32(put32(ref, 0), 0);
 	ref = put32(put32(ref, 0), 0);
 	/* 16 bits reserved, 16 bits of count */
