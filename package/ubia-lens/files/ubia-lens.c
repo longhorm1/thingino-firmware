@@ -18,7 +18,7 @@
  * the preview stream (640x360, about 40 ms each).
  *
  * Without -d the arguments are sent to the running daemon:
- *   status | home | af | zoom POS | focus STEPS | ircut 0|1
+ *   status | home | af | refocus | cancel | zoom POS | focus STEPS | ircut 0|1
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -59,6 +59,8 @@
 #define FOCUS_TRAVEL   300
 #define COARSE         15
 #define FINE           4
+#define NEAR           8	/* a multiple of FINE */
+#define NEAR_STEPS     6
 #define STEP_MS        3
 #define SETTLE_MS      130
 
@@ -68,6 +70,11 @@ static const char *sock_path = "/run/ubia-lens.sock";
 static const char *frame_path = "/run/ubia-lens.yuv";
 
 static int tty = -1;
+static int listener = -1;
+static int pending;		/* the request below is not answered yet */
+static int pending_fd;
+static char pending_req[64];
+static int cancelled;		/* give up focusing */
 static volatile sig_atomic_t stop;
 
 static struct {
@@ -350,17 +357,71 @@ static int get_fv(uint32_t *fv)
 	return 0;
 }
 
+/*
+ * Now and then a frame reads far too low, never too high, so a sudden drop
+ * from the place before is only believed when the next frame shows it too.
+ */
+static int get_steady_fv(uint32_t *fv, uint32_t before)
+{
+	uint32_t again;
+
+	if (get_fv(fv))
+		return -1;
+	if (*fv < before / 10 * 8) {
+		if (get_fv(&again))
+			return -1;
+		if (again > *fv)
+			*fv = again;
+	}
+	return 0;
+}
+
+/* Takes the next request. Only "cancel" does not wait for its turn. */
+static void take(void)
+{
+	struct timeval tv = { 1, 0 };
+	char req[sizeof(pending_req)];
+	int c = accept(listener, NULL, NULL);
+	ssize_t n;
+
+	if (c < 0)
+		return;
+	setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	n = read(c, req, sizeof(req) - 1);
+	if (n > 0) {
+		req[n] = 0;
+		if (strcmp(req, "cancel")) {
+			strcpy(pending_req, req);
+			pending_fd = c;
+			pending = 1;
+			return;
+		}
+		cancelled = 1;
+		if (write(c, "ok\n", 3) < 0)
+			cancelled = 1;
+	}
+	close(c);
+}
+
 /* Listens to the lens for ms milliseconds, or until *until is set. */
 static void pump(int ms, const int *until)
 {
 	long long end = now_ms() + ms;
 
 	do {
-		struct pollfd p = { .fd = tty, .events = POLLIN };
+		/* poll skips a negative descriptor */
+		struct pollfd p[2] = {
+			{ .fd = tty, .events = POLLIN },
+			{ .fd = pending ? -1 : listener, .events = POLLIN },
+		};
 		long long wait = end - now_ms();
 		uint8_t b[64];
 
-		if (poll(&p, 1, wait > 0 ? (int)wait : 0) > 0) {
+		if (poll(p, 2, wait > 0 ? (int)wait : 0) <= 0)
+			continue;
+		if (p[1].revents)
+			take();
+		if (p[0].revents) {
 			ssize_t n = read(tty, b, sizeof(b));
 
 			if (n > 0)
@@ -375,7 +436,7 @@ static void pump(int ms, const int *until)
 
 static void focus(int steps)
 {
-	while (steps && !stop) {
+	while (steps && !stop && !cancelled) {
 		int n = abs(steps) > COARSE ? COARSE : abs(steps);
 
 		lens_send16(steps > 0 ? CMD_FOCUS_UP : CMD_FOCUS_DOWN, n);
@@ -389,14 +450,14 @@ static void focus(int steps)
  * Goes up in steps until the picture has clearly been sharper before. Returns
  * how many steps ago that was, or -1.
  */
-static int scan(int step, int count, int past, uint32_t *best)
+static int scan(int step, int count, int past, uint32_t *best, int *len)
 {
-	uint32_t fv;
+	uint32_t fv = 0;
 	int i, best_i = 0;
 
 	*best = 0;
 	for (i = 0; ; i++) {
-		if (get_fv(&fv))
+		if (get_steady_fv(&fv, fv))
 			return -1;
 		if (verbose)
 			printf(" %u", (unsigned)fv);
@@ -404,41 +465,32 @@ static int scan(int step, int count, int past, uint32_t *best)
 			*best = fv;
 			best_i = i;
 		}
-		if (stop || i >= count ||
+		if (stop || cancelled || i >= count ||
 		    (*best > CLEAR_PEAK && i - best_i >= past && fv < *best / 10 * 7))
 			break;
 		focus(step);
 	}
 	if (verbose)
 		printf(" : best %u, %d back\n", (unsigned)*best, i - best_i);
-	return i - best_i;
+	*len = i;
+	return cancelled ? -1 : i - best_i;
 }
 
 /*
- * From the lower end up in coarse steps, around the best place in fine ones,
- * and then back to it until the picture is as sharp as it was: counting steps
- * alone would not do, the gears have play and moves at the ends get lost.
+ * Goes back to a place that was passed, until the picture is as sharp as it
+ * was there: counting steps alone would not do, the gears have play and moves
+ * at the ends get lost.
  */
-static int autofocus(uint32_t *result)
+static int back_to(int back, uint32_t best, uint32_t *result)
 {
-	uint32_t best;
-	int back;
-
-	focus(-FOCUS_TRAVEL);
-	back = scan(COARSE, FOCUS_TRAVEL / COARSE, 4, &best);
-	if (back < 0)
-		return -1;
-	focus(-(back + 2) * COARSE);
-	back = scan(FINE, 4 * COARSE / FINE, 5, &best);
-	if (back < 0)
-		return -1;
 	/* A grainy frame can hide the best place, so ask for less each time. */
 	for (int percent = 93; ; percent -= 8) {
 		int i;
 
+		*result = 0;
 		focus(-(back + 4) * FINE);
 		for (i = 0; ; i++) {
-			if (get_fv(result))
+			if (cancelled || get_steady_fv(result, *result))
 				return -1;
 			if (verbose)
 				printf(" %u", (unsigned)*result);
@@ -455,6 +507,43 @@ static int autofocus(uint32_t *result)
 			return -1;
 		back = i - 4;	/* down again to where this try began */
 	}
+}
+
+/* From the lower end up in coarse steps, around the best place in fine ones. */
+static int autofocus(uint32_t *result)
+{
+	uint32_t best;
+	int back, len;
+
+	focus(-FOCUS_TRAVEL);
+	back = scan(COARSE, FOCUS_TRAVEL / COARSE, 4, &best, &len);
+	if (back < 0)
+		return -1;
+	focus(-(back + 2) * COARSE);
+	back = scan(FINE, 4 * COARSE / FINE, 5, &best, &len);
+	if (back < 0)
+		return -1;
+	return back_to(back, best, result);
+}
+
+/*
+ * After the head has turned the best place is usually near, so look there
+ * first: that is faster and the picture stays usable. A best place at either
+ * end of the look, or none, means it is elsewhere.
+ */
+static int refocus(uint32_t *result)
+{
+	uint32_t best;
+	int back, len;
+
+	focus(-NEAR_STEPS * NEAR);
+	back = scan(NEAR, 2 * NEAR_STEPS + 1, 3, &best, &len);
+	if (back < 0)
+		return -1;
+	if (back > 0 && back < len && best > CLEAR_PEAK &&
+	    !back_to(back * NEAR / FINE, best, result))
+		return 0;
+	return cancelled ? -1 : autofocus(result);
 }
 
 static int zoom_to(int pos)
@@ -506,10 +595,19 @@ static void answer(int fd, const char *req)
 	} else if (!strcmp(req, "af")) {
 		if (!autofocus(&fv))
 			snprintf(out, sizeof(out), "ok sharpness %u\n", (unsigned)fv);
+		else if (cancelled)
+			strcpy(out, "cancelled\n");
+	} else if (!strcmp(req, "refocus")) {
+		if (!refocus(&fv))
+			snprintf(out, sizeof(out), "ok sharpness %u\n", (unsigned)fv);
+		else if (cancelled)
+			strcpy(out, "cancelled\n");
 	} else if (sscanf(req, "zoom %d", &v) == 1) {
 		if (!zoom_to(v) && !autofocus(&fv))
 			snprintf(out, sizeof(out), "ok zoom %d sharpness %u\n",
 				 lens.zoom, (unsigned)fv);
+		else if (cancelled)
+			strcpy(out, "cancelled\n");
 	} else if (sscanf(req, "focus %d", &v) == 1 && abs(v) <= FOCUS_TRAVEL) {
 		focus(v);
 		if (!get_fv(&fv))
@@ -561,6 +659,7 @@ static int serve(void)
 		perror(sock_path);
 		return 1;
 	}
+	listener = ls;
 
 	lens_send(CMD_VERSION, NULL, 0);
 	pump(200, NULL);
@@ -581,31 +680,17 @@ static int serve(void)
 	}
 
 	while (!stop) {
-		struct pollfd p[2] = {
-			{ .fd = tty, .events = POLLIN },
-			{ .fd = ls, .events = POLLIN },
-		};
+		char req[sizeof(pending_req)];
+		int c = pending_fd;
 
-		if (poll(p, 2, -1) <= 0)
+		if (!pending) {
+			pump(60000, &pending);
 			continue;
-		if (p[0].revents)
-			pump(0, NULL);
-		if (p[1].revents) {
-			struct timeval tv = { 1, 0 };
-			char req[64];
-			ssize_t n;
-			int c = accept(ls, NULL, NULL);
-
-			if (c < 0)
-				continue;
-			setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-			n = read(c, req, sizeof(req) - 1);
-			if (n > 0) {
-				req[n] = 0;
-				answer(c, req);
-			}
-			close(c);
 		}
+		strcpy(req, pending_req);
+		pending = cancelled = 0;
+		answer(c, req);
+		close(c);
 	}
 	unlink(sock_path);
 	return 0;
@@ -660,7 +745,7 @@ int main(int argc, char **argv)
 		return serve();
 	}
 	if (optind == argc) {
-		fprintf(stderr, "usage: ubia-lens status | home | af | zoom POS |"
+		fprintf(stderr, "usage: ubia-lens status | home | af | refocus | cancel | zoom POS |"
 			" focus STEPS | ircut 0|1\n");
 		return 2;
 	}

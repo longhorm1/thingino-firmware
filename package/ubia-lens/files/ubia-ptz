@@ -10,7 +10,7 @@
 #
 # A zoom takes about ten seconds, focusing included, so it runs in the
 # background. The lens cannot be stopped on the way; a newer target replaces
-# the ones still waiting.
+# the ones still waiting and ends the focusing.
 #
 # ONVIF clients have no button for the lights, but all of them can call a
 # preset, so the numbers from 90 on are the lights.
@@ -95,6 +95,8 @@ case "$1" in
 	in) zoom_to $(($(zoom_now) + ZOOM_STEP)) ;;
 	out) zoom_to $(($(zoom_now) - ZOOM_STEP)) ;;
 	zoomjob)
+		# Do not wait for a focusing that this zoom makes useless.
+		ubia-lens cancel >/dev/null 2>&1
 		exec 9>"$LOCK"
 		flock 9
 		[ "$(cat "$TARGET" 2>/dev/null)" = "$2" ] || exit 0

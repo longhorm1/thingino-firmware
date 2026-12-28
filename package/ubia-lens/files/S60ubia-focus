@@ -1,26 +1,53 @@
 #!/bin/sh
-# ubia-lens focuses as soon as there is video, while S59motor is still taking
-# the head to its stops. Focus again once the head has stood still for 3 s.
+# Nothing in the lens notices that the head has turned to something nearer or
+# farther. Focus once the head has stood still for a moment, also the first
+# time after boot, when S59motor takes the head to its stops.
 
-settle() {
+PIDFILE=/run/ubia-focus.pid
+LOCK=/run/ubia-ptz.lock
+
+watch() {
+	seen=
+	focused=
 	still=0
-	i=0
-	while [ "$still" -lt 3 ] && [ "$i" -lt 60 ]; do
+	while :; do
 		sleep 1
-		i=$((i + 1))
-		if [ "$(motors -b 2>/dev/null)" = 1 ]; then still=0; else still=$((still + 1)); fi
+		pos=$(motors -p 2>/dev/null)
+		[ -n "$pos" ] || continue
+		if [ "$pos" != "$seen" ] || [ "$(motors -b 2>/dev/null)" = 1 ]; then
+			# A picture that moves cannot be focused.
+			[ "$still" -ge 2 ] && [ -n "$focused" ] && ubia-lens cancel
+			seen=$pos
+			still=0
+			continue
+		fi
+		[ "$still" -ge 2 ] && continue
+		still=$((still + 1))
+		if [ "$still" = 2 ] && [ "$pos" != "$focused" ]; then
+			if [ -n "$focused" ]; then how=refocus; else how=af; fi
+			focused=$pos
+			# ubia-ptz holds the lock while it zooms, focusing included.
+			(flock 9; logger -t ubia-focus "head at $pos: $(ubia-lens $how 2>&1 9>&-)") 9>"$LOCK" &
+		fi
 	done
-	logger -t ubia-focus "head still after $i s: $(ubia-lens af 2>&1)"
 }
 
 case "$1" in
 	start)
-		echo "Focusing once the head is still"
-		settle </dev/null >/dev/null 2>&1 &
+		echo "Focusing whenever the head has turned"
+		watch </dev/null >/dev/null 2>&1 &
+		echo $! >$PIDFILE
 		;;
-	stop) ;;
+	stop)
+		kill "$(cat $PIDFILE 2>/dev/null)" 2>/dev/null
+		rm -f $PIDFILE
+		;;
+	restart)
+		$0 stop
+		$0 start
+		;;
 	*)
-		echo "Usage: $0 {start|stop}"
+		echo "Usage: $0 {start|stop|restart}"
 		exit 1
 		;;
 esac
