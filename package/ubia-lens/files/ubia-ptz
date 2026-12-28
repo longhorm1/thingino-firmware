@@ -12,7 +12,7 @@
 # background. ubia-lens gives up focusing as soon as another zoom waits.
 #
 # ONVIF clients have no button for the lights, but all of them can call a
-# preset, so the numbers from 90 on are the lights.
+# preset, so the numbers from 90 on are the lights and the picture quality.
 
 ZOOM_STEP=127
 # Like the head: a relative zoom this long goes on until the stop.
@@ -117,6 +117,9 @@ case "$1" in
 		echo "92,$p,Night vision auto"
 		echo "93,$p,Night vision on"
 		echo "94,$p,Night vision off"
+		echo "95,$p,Best quality moving lens"
+		echo "96,$p,Best quality fixed lens"
+		echo "97,$p,Normal quality"
 		;;
 	preset)
 		case "$2" in
@@ -125,6 +128,9 @@ case "$1" in
 			92) ubia-light mode auto ;;
 			93) ubia-light mode night ;;
 			94) ubia-light mode day ;;
+			95) ubia-quality 0 ;;
+			96) ubia-quality 1 ;;
+			97) ubia-quality normal ;;
 			*) ptz_presets "$2" ;;
 		esac
 		;;

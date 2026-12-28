@@ -1,0 +1,79 @@
+#!/bin/sh
+# Records both lenses to the card around the clock, the oldest files go first.
+#
+# rmr names its files after the clock, which is wrong for up to a minute after
+# boot, and nothing in S31raptor waits for it. So [recording] stays off in
+# raptor.conf and rmr gets a copy with it on, once card and clock are there.
+
+PIDFILE=/run/ubia-record.pid
+CONF=/run/ubia-record.conf
+CARD=/mnt/mmcblk0p1
+CLOCK_WAIT=180	# seconds since boot, then record with whatever the clock says
+
+ready() {
+	grep -q " $CARD [^ ]* rw" /proc/mounts || return 1
+	[ -e /run/sync_success ] && return 0
+	read -r up _ </proc/uptime
+	[ "${up%.*}" -ge $CLOCK_WAIT ]
+}
+
+config() {
+	streams=main
+	[ -e /run/rss/s1_main.sock ] || [ -e /dev/shm/rss_ring_s1_main ] && streams="main,s1_main:R"
+	(
+		umask 077
+		awk -v streams="$streams" -v path="$CARD/raptor" '
+			{ print }
+			$0 == "[recording]" {
+				print "enabled = true"
+				print "mode = continuous"
+				print "streams = " streams
+				print "storage_path = " path
+				print "segment_minutes = 5"
+				print "min_free_mb = 2000"
+				print "sync_interval_ms = 10000"
+				print "write_buffer_kb = 512"
+			}' /etc/raptor.conf >$CONF
+	)
+}
+
+watch() {
+	while :; do
+		if ready && ! pidof rmr >/dev/null; then
+			config
+			rmr -f -c $CONF </dev/null >/dev/null 2>&1 &
+			logger -t ubia-record "recording to $CARD"
+		fi
+		sleep 10
+	done
+}
+
+case "$1" in
+	start)
+		echo "Recording to the card"
+		watch </dev/null >/dev/null 2>&1 &
+		echo $! >$PIDFILE
+		;;
+	stop)
+		kill "$(cat $PIDFILE 2>/dev/null)" 2>/dev/null
+		rm -f $PIDFILE
+		killall rmr 2>/dev/null
+		# It closes its files; let it finish before the card goes away.
+		i=0
+		while pidof rmr >/dev/null && [ $i -lt 20 ]; do
+			usleep 200000
+			i=$((i + 1))
+		done
+		rm -f $CONF
+		;;
+	restart)
+		$0 stop
+		$0 start
+		;;
+	*)
+		echo "Usage: $0 {start|stop|restart}"
+		exit 1
+		;;
+esac
+
+exit 0

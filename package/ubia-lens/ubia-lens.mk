@@ -11,15 +11,22 @@ UBIA_LENS_LICENSE = MIT
 define UBIA_LENS_BUILD_CMDS
 	$(TARGET_CC) $(TARGET_CFLAGS) -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra \
 		$(TARGET_LDFLAGS) -o $(@D)/ubia-lens $(@D)/ubia-lens.c
+	$(TARGET_CC) $(TARGET_CFLAGS) -std=c99 -D_DEFAULT_SOURCE -D_FILE_OFFSET_BITS=64 \
+		-Wall -Wextra $(TARGET_LDFLAGS) -o $(@D)/ubia-recordings $(@D)/ubia-recordings.c
 endef
 
 define UBIA_LENS_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/ubia-lens $(TARGET_DIR)/usr/sbin/ubia-lens
 	$(INSTALL) -D -m 0755 $(@D)/ubia-ptz $(TARGET_DIR)/usr/sbin/ubia-ptz
 	$(INSTALL) -D -m 0755 $(@D)/ubia-light $(TARGET_DIR)/usr/sbin/ubia-light
+	$(INSTALL) -D -m 0755 $(@D)/ubia-quality $(TARGET_DIR)/usr/sbin/ubia-quality
+	$(INSTALL) -D -m 0755 $(@D)/ubia-recordings $(TARGET_DIR)/usr/sbin/ubia-recordings
+	$(INSTALL) -D -m 0755 $(@D)/recordings.cgi $(TARGET_DIR)/var/www/x/recordings.cgi
+	$(INSTALL) -D -m 0644 $(@D)/nagrania.html $(TARGET_DIR)/var/www/nagrania.html
 	$(INSTALL) -D -m 0755 $(@D)/S30ubia-light $(TARGET_DIR)/etc/init.d/S30ubia-light
 	$(INSTALL) -D -m 0755 $(@D)/S35ubia-lens $(TARGET_DIR)/etc/init.d/S35ubia-lens
 	$(INSTALL) -D -m 0755 $(@D)/S60ubia-focus $(TARGET_DIR)/etc/init.d/S60ubia-focus
+	$(INSTALL) -D -m 0755 $(@D)/S61ubia-record $(TARGET_DIR)/etc/init.d/S61ubia-record
 endef
 
 # thingino-onvif installs onvif.json with its own ranges and commands.
@@ -41,5 +48,14 @@ define UBIA_LENS_WEB_ZOOM
 	fi
 endef
 UBIA_LENS_TARGET_FINALIZE_HOOKS += UBIA_LENS_WEB_ZOOM
+
+# After the login go back to the recordings page, if that asked for it.
+define UBIA_LENS_WEB_LOGIN
+	if [ -f $(TARGET_DIR)/var/www/login.html ]; then \
+		sed -i "s|window.location.href = '/';|window.location.href = sessionStorage.getItem('ubia.back') === '/nagrania.html' ? '/nagrania.html' : '/';|" \
+			$(TARGET_DIR)/var/www/login.html; \
+	fi
+endef
+UBIA_LENS_TARGET_FINALIZE_HOOKS += UBIA_LENS_WEB_LOGIN
 
 $(eval $(generic-package))

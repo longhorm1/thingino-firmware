@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nagrania z kamery</title>
+<link rel="icon" type="image/svg+xml" href="/a/favicon.svg">
+<style>
+:root { color-scheme: dark; --bg:#111; --panel:#1c1c1e; --line:#34343a; --text:#eee; --dim:#9a9aa2; --on:#3a7bd5; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:16px/1.4 system-ui,sans-serif; }
+main { max-width:1100px; margin:0 auto; padding:16px; }
+header { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; margin-bottom:12px; }
+h1 { font-size:20px; margin:0; flex:1 1 auto; }
+a { color:#8ab4f8; }
+video { width:100%; aspect-ratio:16/9; background:#000; border-radius:10px; display:block; }
+.bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:12px 0; }
+button, select, .button { font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:8px;
+  min-height:44px; padding:0 14px; cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; }
+button:disabled { opacity:.4; cursor:default; }
+button[aria-pressed=true] { background:var(--on); border-color:var(--on); color:#fff; }
+:focus-visible { outline:2px solid #8ab4f8; outline-offset:2px; }
+#co { flex:1 1 200px; color:var(--dim); }
+.godzina { display:grid; grid-template-columns:64px 1fr; gap:8px; padding:8px 0; border-top:1px solid var(--line); }
+.godzina > b { padding-top:10px; }
+.pliki { display:flex; flex-wrap:wrap; gap:6px; }
+.pliki button { padding:0 10px; }
+#info { color:var(--dim); margin:12px 0; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Nagrania z kamery</h1>
+    <a href="/preview.html">Panel kamery</a>
+  </header>
+  <video id="film" controls playsinline preload="metadata"></video>
+  <div class="bar">
+    <button id="poprz" disabled>‹ Wcześniej</button>
+    <button id="nast" disabled>Później ›</button>
+    <span id="co">Wybierz godzinę z listy.</span>
+    <select id="tempo" aria-label="Szybkość odtwarzania">
+      <option value="1">1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option>
+    </select>
+    <a id="pobierz" class="button" hidden>Pobierz</a>
+  </div>
+  <div class="bar">
+    <select id="dzien" aria-label="Dzień"></select>
+    <button data-ob="" aria-pressed="true">Ruchoma</button>
+    <button data-ob="_R" aria-pressed="false">Nieruchoma</button>
+    <button id="odswiez">Odśwież</button>
+  </div>
+  <p id="info" role="status"></p>
+  <div id="lista"></div>
+</main>
+<script>
+(() => {
+  const CGI = '/x/recordings.cgi?';
+  const $ = id => document.getElementById(id);
+  const film = $('film');
+  let pliki = [];      // [nazwa, bajty, zamknięty]
+  let obiektyw = '';
+  let teraz = null;    // początek nazwy, np. 22/22-08-19
+
+  const info = t => { $('info').textContent = t; };
+  const pora = p => p.slice(3).replace(/-/g, ':');
+  const sekundy = p => p.slice(3).split('-').reduce((s, x) => s * 60 + +x, 0);
+  const lista = () => pliki.filter(p => p[2] && p[0].endsWith(obiektyw + '.mp4') && (obiektyw || !p[0].includes('_R')))
+    .map(p => p[0].slice(0, 11));
+
+  async function pytaj(q) {
+    const r = await fetch(CGI + q, { cache: 'no-store', headers: { Accept: 'application/json' } });
+    if (r.status === 401) { sessionStorage.setItem('ubia.back', location.pathname); location.href = '/login.html'; throw new Error('brak logowania'); }
+    if (!r.ok) throw new Error('kamera odpowiedziała: ' + r.status);
+    return r.json();
+  }
+
+  function rysuj() {
+    const l = lista(), box = $('lista');
+    box.textContent = '';
+    let h = null, wiersz;
+    for (const p of [...l].reverse()) {
+      if (p.slice(0, 2) !== h) {
+        h = p.slice(0, 2);
+        const g = document.createElement('div'), b = document.createElement('b');
+        g.className = 'godzina';
+        b.textContent = h + ':00';
+        wiersz = document.createElement('div');
+        wiersz.className = 'pliki';
+        g.append(b, wiersz);
+        box.append(g);
+      }
+      const k = document.createElement('button');
+      k.textContent = pora(p).slice(0, 5);
+      k.setAttribute('aria-pressed', p === teraz);
+      k.onclick = () => graj(p);
+      wiersz.prepend(k);
+    }
+    const i = l.indexOf(teraz);
+    $('poprz').disabled = i < 1;
+    $('nast').disabled = i < 0 || i > l.length - 2;
+    const trwa = pliki.some(p => !p[2]);
+    info(l.length ? (trwa ? 'Trwające nagranie pojawi się na liście, gdy się skończy (co 5 minut).' : '')
+                  : trwa ? 'Pierwsze nagranie jeszcze trwa. Odśwież za kilka minut.' : 'Brak nagrań z tego dnia.');
+  }
+
+  function graj(p, od = 0) {
+    teraz = p;
+    const url = CGI + 'file=' + $('dzien').value + '/' + p + obiektyw + '.mp4';
+    film.src = url;
+    film.addEventListener('loadedmetadata', () => {
+      film.playbackRate = +$('tempo').value;
+      if (od > 0) film.currentTime = od;
+    }, { once: true });
+    film.play().catch(() => {});
+    $('co').textContent = $('dzien').value + ', ' + pora(p) + (obiektyw ? ', nieruchoma' : ', ruchoma');
+    $('pobierz').href = url;
+    $('pobierz').download = $('dzien').value + '_' + p.slice(3) + obiektyw + '.mp4';
+    $('pobierz').hidden = false;
+    rysuj();
+  }
+
+  function obok(krok) {
+    const l = lista(), p = l[l.indexOf(teraz) + krok];
+    if (teraz && p) graj(p);
+  }
+
+  async function wczytajDzien() {
+    try { pliki = await pytaj('day=' + $('dzien').value); rysuj(); }
+    catch (e) { info('Nie udało się wczytać nagrań: ' + e.message); }
+  }
+
+  async function wczytaj() {
+    info('Wczytuję…');
+    try {
+      const dni = (await pytaj('days')).reverse(), byl = $('dzien').value;
+      $('dzien').replaceChildren(...dni.map(d => new Option(d, d)));
+      if (dni.includes(byl)) $('dzien').value = byl;
+      if (dni.length) await wczytajDzien();
+      else info('Na karcie nie ma jeszcze nagrań.');
+    } catch (e) { info('Nie udało się wczytać nagrań: ' + e.message); }
+  }
+
+  film.onended = () => obok(1);
+  film.onerror = () => { if (film.src) info('Nie udało się odtworzyć tego nagrania.'); };
+  $('poprz').onclick = () => obok(-1);
+  $('nast').onclick = () => obok(1);
+  $('tempo').onchange = () => { film.playbackRate = +$('tempo').value; };
+  $('odswiez').onclick = wczytaj;
+  $('dzien').onchange = () => { teraz = null; wczytajDzien(); };
+  for (const b of document.querySelectorAll('[data-ob]')) b.onclick = () => {
+    const chwila = teraz && sekundy(teraz) + film.currentTime;
+    obiektyw = b.dataset.ob;
+    for (const x of document.querySelectorAll('[data-ob]')) x.setAttribute('aria-pressed', x === b);
+    // Ta sama chwila z drugiego obiektywu.
+    const p = chwila && lista().filter(x => sekundy(x) <= chwila + 1).pop();
+    if (p) graj(p, Math.max(0, chwila - sekundy(p)));
+    else { teraz = null; rysuj(); }
+  };
+  wczytaj();
+})();
+</script>
+</body>
+</html>

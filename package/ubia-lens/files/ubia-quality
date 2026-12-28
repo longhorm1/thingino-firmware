@@ -1,0 +1,65 @@
+#!/bin/sh
+# ubia-quality: more detail for the lens somebody is looking at.
+#
+#   0 | 1     the moving or the fixed lens gets BEST, for HOLD seconds
+#   normal    back to the bit rates of raptor.conf
+#   status
+#
+# The Wi-Fi cannot carry both pictures at BEST, so whoever shows one lens asks
+# again every minute, and it ends by itself when the viewer is gone.
+
+BEST=3500000
+HOLD=150
+STATE=/run/ubia-quality
+LOCK=/run/ubia-quality.lock
+
+uptime_s() { read -r up _ </proc/uptime; echo "${up%.*}"; }
+
+# Bit rate of section $1 in raptor.conf, else $2
+configured() {
+	awk -v s="[$1]" -v d="$2" '
+		/^\[/ { on = ($1 == s) }
+		on && /^bitrate *=/ { sub(/^[^=]*= */, ""); d = $1 }
+		END { print d }' /etc/raptor.conf
+}
+
+normal() {
+	raptorctl rvd set-bitrate 0 "$(configured stream0 1800000)"
+	raptorctl rvd set-bitrate 2 "$(configured sensor1_stream0 1200000)"
+}
+
+case "$1" in
+	0 | 1)
+		was=
+		[ -f $STATE ] && read -r was _ <$STATE
+		echo "$1 $(($(uptime_s) + HOLD))" >$STATE
+		if [ "$was" != "$1" ]; then
+			normal >/dev/null
+			raptorctl rvd set-bitrate $(($1 * 2)) $BEST >/dev/null
+		fi
+		setsid "$0" wait </dev/null >/dev/null 2>&1 \
+			3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+		;;
+	wait)
+		exec 9>$LOCK
+		flock -n 9 || exit 0
+		while [ -f $STATE ]; do
+			read -r _ until <$STATE
+			left=$((until - $(uptime_s)))
+			[ "$left" -gt 0 ] || { rm -f $STATE; normal; break; }
+			[ "$left" -gt 10 ] && left=10
+			sleep "$left" 9>&-
+		done
+		;;
+	normal)
+		[ -f $STATE ] || exit 0
+		rm -f $STATE
+		normal >/dev/null
+		;;
+	status) cat $STATE 2>/dev/null || echo normal ;;
+	*)
+		echo "Usage: $0 0|1|normal|status" >&2
+		exit 1
+		;;
+esac
+exit 0

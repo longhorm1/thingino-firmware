@@ -9,7 +9,7 @@
 
 	mmc0_pwrseq: mmc0_pwrseq {
 		compatible = "mmc-pwrseq-simple";
-		reset-gpios = <&gpd 22 GPIO_ACTIVE_LOW INGENIC_GPIO_NOBIAS>;
+		reset-gpios = <&gpd 27 GPIO_ACTIVE_LOW INGENIC_GPIO_NOBIAS>;
 	};
 };
 
@@ -105,10 +105,10 @@
 
 	/* special property */
 	ingenic,wp-gpios = <0>;
-	ingenic,cd-gpios = <&gpc 6 GPIO_ACTIVE_LOW INGENIC_GPIO_NOBIAS>;
+	ingenic,cd-gpios = <&gpd 26 GPIO_ACTIVE_LOW INGENIC_GPIO_NOBIAS>;
 	ingenic,rst-gpios = <0>;
 	pinctrl-0 = <&msc0_pb>;
-	#mmc-pwrseq = <&mmc0_pwrseq>;
+	mmc-pwrseq = <&mmc0_pwrseq>;
 };
 
 &msc1 {
