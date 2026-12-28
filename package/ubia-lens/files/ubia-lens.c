@@ -18,7 +18,11 @@
  * the preview stream (640x360, about 40 ms each).
  *
  * Without -d the arguments are sent to the running daemon:
- *   status | home | af | refocus | cancel | zoom POS | focus STEPS | ircut 0|1
+ *   status | home | af | refocus | zoom POS | step STEPS | glide in|out |
+ *   focus STEPS | ircut 0|1 | cancel
+ * Requests wait for their turn, but a newer zoom ends a focusing, and "cancel"
+ * does so at once. A glide goes on while /run/ubia-lens.glide exists: a stop
+ * that overtakes the start still counts that way.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -40,6 +44,8 @@
 #define CMD_FV_DONE    0x33	/* from the lens */
 #define CMD_FV_ABORT   0x34
 #define CMD_HOME       0x36
+#define CMD_ZOOM_OUT   0x43	/* by steps */
+#define CMD_ZOOM_IN    0x44
 #define CMD_ZOOM_TO    0x45
 #define CMD_FOCUS_UP   0x46
 #define CMD_FOCUS_DOWN 0x47
@@ -60,20 +66,36 @@
 #define COARSE         15
 #define FINE           4
 #define NEAR           8	/* a multiple of FINE */
-#define NEAR_STEPS     6
+#define NEAR_STEPS     4
+#define NEAR_COUNT     30
+#define LOOKS          3
+#define TRIES          2
 #define STEP_MS        3
 #define SETTLE_MS      130
+#define SWEEP_MS       15	/* while looking for the place on the move */
+#define SWEEP_LAG      3	/* how far the picture lags then, in FINE steps */
+
+/*
+ * The lens zooms at 335 steps a second, all the way in 2.3 s, and takes new
+ * steps on the way. It only asks for sharpness values 450 ms after the last.
+ */
+#define GLIDE_STEP     8
+#define GLIDE_MS       45
 
 static const char *tty_path = "/dev/ttyS3";
 static const char *rvd_path = "/run/rss/rvd.sock";
 static const char *sock_path = "/run/ubia-lens.sock";
 static const char *frame_path = "/run/ubia-lens.yuv";
+static const char *zoom_path = "/run/ubia-lens.zoom";
+static const char *glide_path = "/run/ubia-lens.glide";
 
 static int tty = -1;
 static int listener = -1;
-static int pending;		/* the request below is not answered yet */
-static int pending_fd;
-static char pending_req[64];
+static struct {
+	int fd;
+	char req[64];
+} queue[8];			/* requests that wait for their turn */
+static int queued;
 static int cancelled;		/* give up focusing */
 static volatile sig_atomic_t stop;
 
@@ -88,6 +110,14 @@ static struct {
 	uint8_t rx[64];
 	size_t rx_len;
 } lens = { .zoom_max = 761, .zoom = -1, .ratio = 10 };
+
+/*
+ * With every zoom the controller also puts the focus where its own table says.
+ * The best place is off that by about the same number of steps at any zoom,
+ * depending on how far away things are, so remember the last one.
+ */
+static int moved;		/* focus steps since the last zoom */
+static int offset = -50;	/* moved, when the picture was sharp */
 
 static int verbose;
 
@@ -376,29 +406,36 @@ static int get_steady_fv(uint32_t *fv, uint32_t before)
 	return 0;
 }
 
-/* Takes the next request. Only "cancel" does not wait for its turn. */
+static int is_zoom(const char *req)
+{
+	return !strncmp(req, "zoom", 4) || !strncmp(req, "step", 4) ||
+	       !strncmp(req, "glide", 5);
+}
+
+/* Queues the next request, or does it if it is one that cannot wait. */
 static void take(void)
 {
 	struct timeval tv = { 1, 0 };
-	char req[sizeof(pending_req)];
+	char *req = queue[queued].req;
 	int c = accept(listener, NULL, NULL);
 	ssize_t n;
 
 	if (c < 0)
 		return;
 	setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-	n = read(c, req, sizeof(req) - 1);
+	n = read(c, req, sizeof(queue[0].req) - 1);
 	if (n > 0) {
 		req[n] = 0;
-		if (strcmp(req, "cancel")) {
-			strcpy(pending_req, req);
-			pending_fd = c;
-			pending = 1;
+		if (!strcmp(req, "cancel")) {
+			cancelled = 1;
+		} else {
+			if (is_zoom(req))
+				cancelled = 1;
+			queue[queued++].fd = c;
 			return;
 		}
-		cancelled = 1;
 		if (write(c, "ok\n", 3) < 0)
-			cancelled = 1;
+			perror("answer");
 	}
 	close(c);
 }
@@ -412,7 +449,7 @@ static void pump(int ms, const int *until)
 		/* poll skips a negative descriptor */
 		struct pollfd p[2] = {
 			{ .fd = tty, .events = POLLIN },
-			{ .fd = pending ? -1 : listener, .events = POLLIN },
+			{ .fd = queued < 8 ? listener : -1, .events = POLLIN },
 		};
 		long long wait = end - now_ms();
 		uint8_t b[64];
@@ -434,23 +471,26 @@ static void pump(int ms, const int *until)
 
 /* ---- operations ---- */
 
-static void focus(int steps)
+static void focus_settle(int steps, int settle)
 {
 	while (steps && !stop && !cancelled) {
 		int n = abs(steps) > COARSE ? COARSE : abs(steps);
 
 		lens_send16(steps > 0 ? CMD_FOCUS_UP : CMD_FOCUS_DOWN, n);
 		pump(20 + n * STEP_MS, NULL);
+		moved += steps > 0 ? n : -n;
 		steps += steps > 0 ? -n : n;
 	}
-	pump(SETTLE_MS, NULL);
+	pump(settle, NULL);
 }
+
+static void focus(int steps) { focus_settle(steps, SETTLE_MS); }
 
 /*
  * Goes up in steps until the picture has clearly been sharper before. Returns
  * how many steps ago that was, or -1.
  */
-static int scan(int step, int count, int past, uint32_t *best, int *len)
+static int scan(int step, int settle, int count, int past, uint32_t *best, int *len)
 {
 	uint32_t fv = 0;
 	int i, best_i = 0;
@@ -468,7 +508,7 @@ static int scan(int step, int count, int past, uint32_t *best, int *len)
 		if (stop || cancelled || i >= count ||
 		    (*best > CLEAR_PEAK && i - best_i >= past && fv < *best / 10 * 7))
 			break;
-		focus(step);
+		focus_settle(step, settle);
 	}
 	if (verbose)
 		printf(" : best %u, %d back\n", (unsigned)*best, i - best_i);
@@ -483,9 +523,9 @@ static int scan(int step, int count, int past, uint32_t *best, int *len)
  */
 static int back_to(int back, uint32_t best, uint32_t *result)
 {
-	/* A grainy frame can hide the best place, so ask for less each time. */
-	for (int percent = 93; ; percent -= 8) {
-		int i;
+	for (int try = 0; ; try++) {
+		uint32_t seen = 0;
+		int i, at = 0;
 
 		*result = 0;
 		focus(-(back + 4) * FINE);
@@ -494,18 +534,25 @@ static int back_to(int back, uint32_t best, uint32_t *result)
 				return -1;
 			if (verbose)
 				printf(" %u", (unsigned)*result);
-			if (stop || *result >= best / 100 * percent) {
+			if (*result > seen) {
+				seen = *result;
+				at = i;
+			}
+			if (stop || *result >= best / 100 * 93 ||
+			    (try == TRIES && i >= back + 4)) {
 				if (verbose)
-					printf(" : final, %d%%\n", percent);
+					printf(" : final, try %d\n", try);
 				return 0;
 			}
 			if (i >= back + 8)
 				break;
 			focus(FINE);
 		}
-		if (percent < 70)
-			return -1;
-		back = i - 4;	/* down again to where this try began */
+		if (verbose)
+			printf(" : best %u, %d back\n", (unsigned)seen, i - at);
+		/* What is in the picture changes, so go by what it was now. */
+		best = seen;
+		back = i - at;
 	}
 }
 
@@ -516,48 +563,80 @@ static int autofocus(uint32_t *result)
 	int back, len;
 
 	focus(-FOCUS_TRAVEL);
-	back = scan(COARSE, FOCUS_TRAVEL / COARSE, 4, &best, &len);
+	back = scan(COARSE, SETTLE_MS, FOCUS_TRAVEL / COARSE, 4, &best, &len);
 	if (back < 0)
 		return -1;
 	focus(-(back + 2) * COARSE);
-	back = scan(FINE, 4 * COARSE / FINE, 5, &best, &len);
+	back = scan(FINE, SETTLE_MS, 4 * COARSE / FINE, 5, &best, &len);
 	if (back < 0)
 		return -1;
 	return back_to(back, best, result);
 }
 
 /*
- * After the head has turned the best place is usually near, so look there
- * first: that is faster and the picture stays usable. A best place at either
- * end of the look, or none, means it is elsewhere.
+ * After a turn or a zoom the best place is usually near, so look there first:
+ * that is faster and the picture stays usable. If the first place looked at is
+ * the best, it is farther down.
  */
 static int refocus(uint32_t *result)
 {
 	uint32_t best;
-	int back, len;
+	int back, len, down = NEAR_STEPS;
 
-	focus(-NEAR_STEPS * NEAR);
-	back = scan(NEAR, 2 * NEAR_STEPS + 1, 3, &best, &len);
-	if (back < 0)
-		return -1;
-	if (back > 0 && back < len && best > CLEAR_PEAK &&
-	    !back_to(back * NEAR / FINE, best, result))
+	focus(offset - moved);
+	for (int look = 0; look < LOOKS; look++) {
+		focus(-down * NEAR);
+		back = scan(NEAR, SWEEP_MS, NEAR_COUNT, 4, &best, &len);
+		if (back < 0)
+			return -1;
+		if (back == len) {
+			down = len + 2 * NEAR_STEPS;
+			continue;
+		}
+		if (back == 0 || best <= CLEAR_PEAK)
+			break;
+		if (back_to(back * NEAR / FINE + SWEEP_LAG, best, result))
+			break;
+		offset = moved;
 		return 0;
-	return cancelled ? -1 : autofocus(result);
+	}
+	if (cancelled || autofocus(result))
+		return -1;
+	/* That went to the end of the travel, which is not counted. */
+	moved = offset;
+	return 0;
+}
+
+static void set_zoom(int pos)
+{
+	FILE *f = fopen(zoom_path, "w");
+
+	lens.zoom = pos;
+	moved = 0;
+	if (f) {
+		fprintf(f, "%d\n", pos);
+		fclose(f);
+	}
 }
 
 static int zoom_to(int pos)
 {
-	if (pos < 0 || pos > lens.zoom_max)
-		return -1;
+	if (pos < 0)
+		pos = 0;
+	if (pos > lens.zoom_max)
+		pos = lens.zoom_max;
 	if (pos == lens.zoom)
 		return 0;
 	lens.arrived = 0;
 	lens_send16(CMD_ZOOM_TO, pos);
 	pump(MOVE_LIMIT_MS, &lens.arrived);
-	lens.zoom = lens.arrived ? pos : -1;
+	if (!lens.arrived) {
+		lens.zoom = -1;
+		return -1;
+	}
+	set_zoom(pos);
 	pump(200, NULL);
-	return lens.arrived ? 0 : -1;
+	return 0;
 }
 
 static int home(void)
@@ -572,8 +651,36 @@ static int home(void)
 	if (!lens.arrived)
 		return -1;
 	pump(DONE_LIMIT_MS, &lens.done);
-	lens.zoom = 0;
+	set_zoom(0);
 	return 0;
+}
+
+/* Zooms evenly until it is stopped, a newer zoom or the end of the range. */
+static int glide(int in)
+{
+	int pos;
+
+	if (lens.zoom < 0 && home())
+		return -1;
+	pos = lens.zoom;
+	lens.arrived = 0;
+	while (!stop && !cancelled && !access(glide_path, F_OK)) {
+		int n = in ? lens.zoom_max - pos : pos;
+
+		if (n <= 0)
+			break;
+		if (n > GLIDE_STEP)
+			n = GLIDE_STEP;
+		lens_send16(in ? CMD_ZOOM_IN : CMD_ZOOM_OUT, n);
+		pos += in ? n : -n;
+		pump(GLIDE_MS, NULL);
+	}
+	if (pos == lens.zoom)
+		return 0;
+	set_zoom(pos);
+	pump(MOVE_LIMIT_MS, &lens.arrived);
+	pump(200, NULL);
+	return lens.arrived ? 0 : -1;
 }
 
 static void answer(int fd, const char *req)
@@ -602,11 +709,19 @@ static void answer(int fd, const char *req)
 			snprintf(out, sizeof(out), "ok sharpness %u\n", (unsigned)fv);
 		else if (cancelled)
 			strcpy(out, "cancelled\n");
-	} else if (sscanf(req, "zoom %d", &v) == 1) {
-		if (!zoom_to(v) && !autofocus(&fv))
+	} else if (is_zoom(req)) {
+		int ret;
+
+		if (!strncmp(req, "glide", 5))
+			ret = glide(!strcmp(req, "glide in"));
+		else if (sscanf(req, "step %d", &v) == 1)
+			ret = zoom_to(lens.zoom + v);
+		else
+			ret = sscanf(req, "zoom %d", &v) == 1 ? zoom_to(v) : -1;
+		if (!ret && !cancelled && !refocus(&fv))
 			snprintf(out, sizeof(out), "ok zoom %d sharpness %u\n",
 				 lens.zoom, (unsigned)fv);
-		else if (cancelled)
+		else if (!ret && cancelled)
 			strcpy(out, "cancelled\n");
 	} else if (sscanf(req, "focus %d", &v) == 1 && abs(v) <= FOCUS_TRAVEL) {
 		focus(v);
@@ -675,24 +790,29 @@ static int serve(void)
 		int ret = home();
 
 		printf("homing %s\n", ret ? "failed" : "done");
-		ret = autofocus(&fv);
+		ret = refocus(&fv);
 		printf("focus %s, sharpness %u\n", ret ? "failed" : "done", (unsigned)fv);
 	}
 
 	while (!stop) {
-		char req[sizeof(pending_req)];
-		int c = pending_fd;
+		char req[sizeof(queue[0].req)];
+		int c = queue[0].fd;
 
-		if (!pending) {
-			pump(60000, &pending);
+		if (!queued) {
+			pump(60000, &queued);
 			continue;
 		}
-		strcpy(req, pending_req);
-		pending = cancelled = 0;
+		strcpy(req, queue[0].req);
+		memmove(queue, queue + 1, --queued * sizeof(queue[0]));
+		/* A zoom that is waiting makes focusing for this one useless. */
+		cancelled = 0;
+		for (int i = 0; i < queued; i++)
+			cancelled |= is_zoom(queue[i].req);
 		answer(c, req);
 		close(c);
 	}
 	unlink(sock_path);
+	unlink(zoom_path);
 	return 0;
 }
 
@@ -745,8 +865,8 @@ int main(int argc, char **argv)
 		return serve();
 	}
 	if (optind == argc) {
-		fprintf(stderr, "usage: ubia-lens status | home | af | refocus | cancel | zoom POS |"
-			" focus STEPS | ircut 0|1\n");
+		fprintf(stderr, "usage: ubia-lens status | home | af | refocus | zoom POS |"
+			" step STEPS | glide in|out | focus STEPS | ircut 0|1 | cancel\n");
 		return 2;
 	}
 	return client(argc - optind, argv + optind);

@@ -19,15 +19,15 @@ watch() {
 			[ "$still" -ge 2 ] && [ -n "$focused" ] && ubia-lens cancel
 			seen=$pos
 			still=0
+			[ -z "$focused" ] || focused=no
 			continue
 		fi
 		[ "$still" -ge 2 ] && continue
 		still=$((still + 1))
 		if [ "$still" = 2 ] && [ "$pos" != "$focused" ]; then
-			if [ -n "$focused" ]; then how=refocus; else how=af; fi
 			focused=$pos
-			# ubia-ptz holds the lock while it zooms, focusing included.
-			(flock 9; logger -t ubia-focus "head at $pos: $(ubia-lens $how 2>&1 9>&-)") 9>"$LOCK" &
+			# With the lock ubia-ptz tells ONVIF that something moves.
+			(flock -s 9; logger -t ubia-focus "head at $pos: $(ubia-lens refocus 2>&1 9>&-)") 9>"$LOCK" &
 		fi
 	done
 }

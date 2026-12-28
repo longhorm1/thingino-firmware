@@ -52,7 +52,7 @@ watch() {
 		# The first position after boot is left to S60ubia-focus.
 		if [ -n "$last" ] && [ "$last" != "$want" ]; then
 			sleep 3
-			ubia-lens af 3<&- >/dev/null 2>&1
+			ubia-lens refocus 3<&- >/dev/null 2>&1
 		fi
 	done
 }
