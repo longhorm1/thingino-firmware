@@ -32,7 +32,10 @@ zoom_to() {
 	[ "$z" -ge 0 ] || z=0
 	[ "$z" -le "$ZOOM_MAX" ] || z=$ZOOM_MAX
 	echo "$z" >"$TARGET"
-	setsid "$0" zoomjob "$z" </dev/null >/dev/null 2>&1 &
+	# The ONVIF program leaves a copy of its output open in here; holding it
+	# would keep the client waiting until the lens is done.
+	setsid "$0" zoomjob "$z" </dev/null >/dev/null 2>&1 \
+		3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
 }
 
 case "$1" in

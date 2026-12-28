@@ -1,6 +1,6 @@
-# PTZ part of /etc/onvif.json for the UBIA head and lens. One full-width
-# picture is about 711 pan steps (0.9 px of 640 per step), one full height
-# about 400 tilt steps; the angles only have to keep those proportions.
+# PTZ part of /etc/onvif.json for the UBIA head and lens. Something at the
+# edge of the widest picture comes to the middle after 356 pan steps or 200
+# tilt steps; the angles only have to keep those proportions.
 /"ptz": {/,/^  }/ {
 	s|\("min_step_x": \).*|\11,|
 	s|\("min_step_y": \).*|\11,|
