@@ -69,7 +69,7 @@
 #define NEAR_STEPS     4
 #define NEAR_COUNT     30
 #define LOOKS          3
-#define TRIES          2
+#define BELOW          4	/* FINE steps, more than the play of the gears */
 #define STEP_MS        3
 #define SETTLE_MS      130
 #define SWEEP_MS       15	/* while looking for the place on the move */
@@ -118,6 +118,7 @@ static struct {
  */
 static int moved;		/* focus steps since the last zoom */
 static int offset = -50;	/* moved, when the picture was sharp */
+static int zoomed;		/* and not focused since */
 
 static int verbose;
 
@@ -490,9 +491,11 @@ static void focus(int steps) { focus_settle(steps, SETTLE_MS); }
  * Goes up in steps until the picture has clearly been sharper before. Returns
  * how many steps ago that was, or -1.
  */
-static int scan(int step, int settle, int count, int past, uint32_t *best, int *len)
+/* count: NEAR_COUNT at most */
+static int scan(int step, int settle, int count, int past, int percent, uint32_t *best,
+		int *len)
 {
-	uint32_t fv = 0;
+	uint32_t v[NEAR_COUNT + 1], fv = 0, top = 0;
 	int i, best_i = 0;
 
 	*best = 0;
@@ -501,15 +504,26 @@ static int scan(int step, int settle, int count, int past, uint32_t *best, int *
 			return -1;
 		if (verbose)
 			printf(" %u", (unsigned)fv);
+		v[i] = fv;
 		if (fv > *best) {
 			*best = fv;
 			best_i = i;
 		}
 		if (stop || cancelled || i >= count ||
-		    (*best > CLEAR_PEAK && i - best_i >= past && fv < *best / 10 * 7))
+		    (*best > CLEAR_PEAK && i - best_i >= past && fv < *best / 100 * percent))
 			break;
 		focus_settle(step, settle);
 	}
+	/* Something in the picture may flicker, so let the neighbours vote. */
+	for (int k = 0; k <= i; k++) {
+		uint32_t sum = 2 * v[k] + v[k ? k - 1 : k] + v[k < i ? k + 1 : k];
+
+		if (sum > top) {
+			top = sum;
+			best_i = k;
+		}
+	}
+	*best = top / 4;
 	if (verbose)
 		printf(" : best %u, %d back\n", (unsigned)*best, i - best_i);
 	*len = i;
@@ -517,43 +531,20 @@ static int scan(int step, int settle, int count, int past, uint32_t *best, int *
 }
 
 /*
- * Goes back to a place that was passed, until the picture is as sharp as it
- * was there: counting steps alone would not do, the gears have play and moves
- * at the ends get lost.
+ * Goes back to a place that was passed on the way up. The gears have play, so
+ * come from below again: what gets lost on the way down gets lost on the way
+ * up as well. What the picture shows may have changed since, so its sharpness
+ * is only good for telling that something went wrong.
  */
 static int back_to(int back, uint32_t best, uint32_t *result)
 {
-	for (int try = 0; ; try++) {
-		uint32_t seen = 0;
-		int i, at = 0;
-
-		*result = 0;
-		focus(-(back + 4) * FINE);
-		for (i = 0; ; i++) {
-			if (cancelled || get_steady_fv(result, *result))
-				return -1;
-			if (verbose)
-				printf(" %u", (unsigned)*result);
-			if (*result > seen) {
-				seen = *result;
-				at = i;
-			}
-			if (stop || *result >= best / 100 * 93 ||
-			    (try == TRIES && i >= back + 4)) {
-				if (verbose)
-					printf(" : final, try %d\n", try);
-				return 0;
-			}
-			if (i >= back + 8)
-				break;
-			focus(FINE);
-		}
-		if (verbose)
-			printf(" : best %u, %d back\n", (unsigned)seen, i - at);
-		/* What is in the picture changes, so go by what it was now. */
-		best = seen;
-		back = i - at;
-	}
+	focus(-(back + BELOW) * FINE);
+	focus(BELOW * FINE);
+	if (cancelled || get_steady_fv(result, best))
+		return -1;
+	if (verbose)
+		printf(" final %u\n", (unsigned)*result);
+	return *result >= best / 2 ? 0 : -1;
 }
 
 /* From the lower end up in coarse steps, around the best place in fine ones. */
@@ -563,14 +554,18 @@ static int autofocus(uint32_t *result)
 	int back, len;
 
 	focus(-FOCUS_TRAVEL);
-	back = scan(COARSE, SETTLE_MS, FOCUS_TRAVEL / COARSE, 4, &best, &len);
+	back = scan(COARSE, SETTLE_MS, FOCUS_TRAVEL / COARSE, 4, 70, &best, &len);
 	if (back < 0)
 		return -1;
 	focus(-(back + 2) * COARSE);
-	back = scan(FINE, SETTLE_MS, 4 * COARSE / FINE, 5, &best, &len);
+	back = scan(FINE, SETTLE_MS, 4 * COARSE / FINE, 5, 70, &best, &len);
 	if (back < 0)
 		return -1;
-	return back_to(back, best, result);
+	back_to(back, best, result);
+	/* That went to the end of the travel, which is not counted. */
+	moved = offset;
+	zoomed = 0;
+	return cancelled || !*result ? -1 : 0;
 }
 
 /*
@@ -586,7 +581,7 @@ static int refocus(uint32_t *result)
 	focus(offset - moved);
 	for (int look = 0; look < LOOKS; look++) {
 		focus(-down * NEAR);
-		back = scan(NEAR, SWEEP_MS, NEAR_COUNT, 4, &best, &len);
+		back = scan(NEAR, SWEEP_MS, NEAR_COUNT, 3, 75, &best, &len);
 		if (back < 0)
 			return -1;
 		if (back == len) {
@@ -595,16 +590,25 @@ static int refocus(uint32_t *result)
 		}
 		if (back == 0 || best <= CLEAR_PEAK)
 			break;
-		if (back_to(back * NEAR / FINE + SWEEP_LAG, best, result))
+		/*
+		 * On the move, and with the long exposures of the night, the
+		 * values come out too low to go back to. Pass it once more
+		 * and stop for each.
+		 */
+		focus(-(back * NEAR / FINE + SWEEP_LAG + 3) * FINE);
+		back = scan(FINE, SETTLE_MS, 4 * COARSE / FINE, 2, 85, &best, &len);
+		if (back < 0)
+			return -1;
+		if (back == len || back_to(back, best, result))
 			break;
-		offset = moved;
+		/* Steps past the end get lost, so counting on would drift. */
+		if (zoomed)
+			offset = moved;
+		moved = offset;
+		zoomed = 0;
 		return 0;
 	}
-	if (cancelled || autofocus(result))
-		return -1;
-	/* That went to the end of the travel, which is not counted. */
-	moved = offset;
-	return 0;
+	return cancelled ? -1 : autofocus(result);
 }
 
 static void set_zoom(int pos)
@@ -613,6 +617,7 @@ static void set_zoom(int pos)
 
 	lens.zoom = pos;
 	moved = 0;
+	zoomed = 1;
 	if (f) {
 		fprintf(f, "%d\n", pos);
 		fclose(f);

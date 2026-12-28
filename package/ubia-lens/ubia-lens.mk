@@ -30,4 +30,16 @@ define UBIA_LENS_ONVIF_PTZ
 endef
 UBIA_LENS_TARGET_FINALIZE_HOOKS += UBIA_LENS_ONVIF_PTZ
 
+# The preview page of thingino-webui zooms by cropping; use the lens instead.
+define UBIA_LENS_WEB_ZOOM
+	if [ -f $(TARGET_DIR)/var/www/x/zoom.cgi ]; then \
+		$(INSTALL) -m 0755 $(UBIA_LENS_PKGDIR)/files/zoom.cgi $(TARGET_DIR)/var/www/x/zoom.cgi; \
+	fi
+	if [ -f $(TARGET_DIR)/var/www/a/zoom.js ]; then \
+		sed -i -e 's/^\( *\)\[4000, "4x"\],$$/&\n\1[6000, "6x"],\n\1[8000, "8x"],\n\1[9600, "9.6x"],/' \
+			-e 's/Select digital zoom/Select zoom/' $(TARGET_DIR)/var/www/a/zoom.js; \
+	fi
+endef
+UBIA_LENS_TARGET_FINALIZE_HOOKS += UBIA_LENS_WEB_ZOOM
+
 $(eval $(generic-package))

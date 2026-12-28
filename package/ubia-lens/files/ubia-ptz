@@ -2,7 +2,7 @@
 # ubia-ptz: what ONVIF calls to move the head (motors) and the zoom (ubia-lens).
 #
 #   abs X Y Z | rel DX DY DZ | pos | moving | stop WHAT | in | out | home | sethome
-#   presets | preset N
+#   presets | preset N | zoom POS
 #
 # ONVIF has one command line for pan, tilt and zoom, and sends 0 for whatever
 # the request left out. The ranges in onvif.json therefore start at 1, which
@@ -90,6 +90,7 @@ case "$1" in
 			zoom_job step "$z"
 		fi
 		;;
+	zoom) zoom_job zoom "$(int "$2")" ;;
 	in) zoom_job step "$ZOOM_STEP" ;;
 	out) zoom_job step "-$ZOOM_STEP" ;;
 	zoomjob)
@@ -129,7 +130,7 @@ case "$1" in
 		;;
 	sethome) ptz_presets -a 0 "" ;;
 	*)
-		echo "Usage: $0 abs X Y Z | rel DX DY DZ | pos | moving | stop WHAT | in | out | home | sethome | presets | preset N" >&2
+		echo "Usage: $0 abs X Y Z | rel DX DY DZ | pos | moving | stop WHAT | in | out | home | sethome | presets | preset N | zoom POS" >&2
 		exit 1
 		;;
 esac
