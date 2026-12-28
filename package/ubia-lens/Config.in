@@ -1,0 +1,6 @@
+config BR2_PACKAGE_UBIA_LENS
+	bool "UBIA zoom lens daemon"
+	help
+	  For UBIA (UBox) cameras with a motorised zoom lens behind its own
+	  controller on ttyS3. Focuses with the sharpness metrics of rvd and
+	  takes zoom and focus commands: ubia-lens zoom 300

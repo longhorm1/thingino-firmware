@@ -1,0 +1,66 @@
+From: UBIA Zeratul port <noreply@github.com>
+Subject: [PATCH] rvd: get-af, the ISP sharpness metrics on T40
+
+A lens daemon outside rvd needs the AF metrics to focus, and only the
+process that owns the ISP can read them. Adds "raptorctl rvd get-af".
+---
+
+diff --git a/raptorctl/raptorctl_help.c b/raptorctl/raptorctl_help.c
+index bd63d07..2c89ab9 100644
+--- a/raptorctl/raptorctl_help.c
++++ b/raptorctl/raptorctl_help.c
+@@ -100,6 +100,7 @@ const struct help_entry help_entries[] = {
+ 	 "set-rgb-coefft <r> <g> <b>          Set AWB RGB channel offsets (~1024 = neutral)"},
+ 	{"rvd", "get-isp                             Show all ISP settings"},
+ 	{"rvd", "get-exposure                        Show exposure info"},
++	{"rvd", "get-af                              Show sharpness metrics (T40)"},
+ 	{"rvd", "set-running-mode <day|night>        Set ISP mode only (no GPIO)"},
+ 	{"rsd", "clients                             List connected clients"},
+ 	{"rsd", "set-backchannel-codecs <list>       Offered talk-back codecs, e.g. pcmu,opus"
+diff --git a/rvd/rvd_ctrl.c b/rvd/rvd_ctrl.c
+index 6af0238..1c3bcee 100644
+--- a/rvd/rvd_ctrl.c
++++ b/rvd/rvd_ctrl.c
+@@ -20,6 +20,18 @@
+ 
+ #include "rvd.h"
+ 
++#if defined(PLATFORM_T40)
++/* IMPISPAFMetricsInfo from imp_isp.h, declared here to avoid the SDK header */
++typedef struct {
++	uint32_t metrics;
++	uint32_t metrics_alt;
++	uint8_t frame_num;
++	uint32_t wl;
++	uint32_t wh;
++} rvd_af_metrics_t;
++extern int32_t IMP_ISP_Tuning_GetAFMetricesInfo(int num, rvd_af_metrics_t *metric);
++#endif
++
+ /* White balance mode name lookup */
+ static const struct {
+ 	const char *name;
+@@ -1350,6 +1362,23 @@ static int handle_isp_cmd(const char *cmd, const char *cmd_json, rvd_state_t *st
+ 		return rss_ctrl_resp_json(resp, resp_size, r);
+ 	}
+ 
++#if defined(PLATFORM_T40)
++	/* Whole-frame sharpness, for a lens daemon that focuses with it */
++	if (strcmp(cmd, "get-af") == 0) {
++		rvd_af_metrics_t af = {0};
++		if (IMP_ISP_Tuning_GetAFMetricesInfo(0, &af) != 0)
++			return rss_ctrl_resp_error(resp, resp_size, "no af metrics");
++		cJSON *r = cJSON_CreateObject();
++		cJSON_AddStringToObject(r, "status", "ok");
++		cJSON_AddNumberToObject(r, "af", (double)af.metrics);
++		cJSON_AddNumberToObject(r, "af_alt", (double)af.metrics_alt);
++		cJSON_AddNumberToObject(r, "frame", (double)af.frame_num);
++		cJSON_AddNumberToObject(r, "wl", (double)af.wl);
++		cJSON_AddNumberToObject(r, "wh", (double)af.wh);
++		return rss_ctrl_resp_json(resp, resp_size, r);
++	}
++#endif
++
+ 	if (strcmp(cmd, "set-running-mode") == 0) {
+ 		char mode_str[8];
+ 		if (rss_json_get_str(cmd_json, "value", mode_str, sizeof(mode_str)) == 0) {

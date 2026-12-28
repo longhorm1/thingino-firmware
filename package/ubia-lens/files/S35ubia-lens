@@ -1,0 +1,29 @@
+#!/bin/sh
+
+PIDFILE=/run/ubia-lens.pid
+
+start() {
+	printf "Starting ubia-lens\n"
+	start-stop-daemon -S -b -m -p "$PIDFILE" -x /bin/sh -- \
+		-c "exec /usr/sbin/ubia-lens -d 2>&1 | logger -t ubia-lens"
+}
+
+stop() {
+	printf "Stopping ubia-lens\n"
+	killall ubia-lens 2>/dev/null
+	rm -f "$PIDFILE"
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart)
+		stop
+		sleep 1
+		start
+		;;
+	*)
+		echo "Usage: $0 {start|stop|restart}"
+		exit 1
+		;;
+esac

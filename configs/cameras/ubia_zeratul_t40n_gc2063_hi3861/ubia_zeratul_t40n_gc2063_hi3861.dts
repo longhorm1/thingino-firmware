@@ -30,6 +30,21 @@
 	pinctrl-0 = <&uart2_pb>;
 };
 
+/* Zoom lens controller, 115200 8N1: ttyS3. Not uart3_pd: that group also takes
+ * PD22, the Wi-Fi reset. */
+&uart3_pin {
+	uart3_lens: uart3-lens {
+		ingenic,pinmux = <&gpd 24 25>;
+		ingenic,pinmux-funcsel = <PINCTL_FUNCTION0>;
+	};
+};
+
+&uart3 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart3_lens>;
+};
+
 &i2c0 {
 	pinctrl-0 = <&i2c0_pa>;
 	pinctrl-names = "default";
