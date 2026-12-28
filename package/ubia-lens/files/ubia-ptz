@@ -2,6 +2,7 @@
 # ubia-ptz: what ONVIF calls to move the head (motors) and the zoom (ubia-lens).
 #
 #   abs X Y Z | rel DX DY DZ | pos | moving | stop WHAT | in | out | home | sethome
+#   presets | preset N
 #
 # ONVIF has one command line for pan, tilt and zoom, and sends 0 for whatever
 # the request left out. The ranges in onvif.json therefore start at 1, which
@@ -10,11 +11,42 @@
 # A zoom takes about ten seconds, focusing included, so it runs in the
 # background. The lens cannot be stopped on the way; a newer target replaces
 # the ones still waiting.
+#
+# ONVIF clients have no button for the lights, but all of them can call a
+# preset, so the numbers from 90 on are the lights.
 
 ZOOM_MAX=761
 ZOOM_STEP=127
 TARGET=/run/ubia-ptz.zoom
 LOCK=/run/ubia-ptz.lock
+
+# A client that turns the head while a button is held asks for a long way and
+# stops it on release. Such a move goes on to the end of the range, because
+# moves sent while the head runs queue up in the driver and go on after a
+# stop. The stop arrives a moment late, so go slower there.
+FAST=900
+SLOW=450
+LONG_X=640
+LONG_Y=300
+END_X=3200
+END_Y=1200
+
+head_stop() {
+	# A second stop is for a move that was waiting in the driver.
+	for i in 1 2 3 4; do
+		motors -d s
+		usleep 40000
+		[ "$(motors -b)" = 1 ] || break
+	done
+}
+
+to_end() {
+	case "$1" in
+		0) echo 0 ;;
+		-*) echo "-$2" ;;
+		*) echo "$2" ;;
+	esac
+}
 
 int() { printf '%.0f' "${1:-0}" 2>/dev/null || echo 0; }
 
@@ -44,14 +76,20 @@ case "$1" in
 		set --
 		[ "$x" -gt 0 ] && set -- "$@" -x "$x"
 		[ "$y" -gt 0 ] && set -- "$@" -y "$y"
-		[ $# -gt 0 ] && motors -d h "$@"
+		[ $# -gt 0 ] && motors -d h -s "$FAST" "$@"
 		# 1 is the widest position, which the lens calls 0
 		[ "$z" -eq 1 ] && z=0 && zoom_to 0
 		[ "$z" -gt 1 ] && zoom_to "$z"
 		;;
 	rel)
 		x=$(int "$2") y=$(int "$3") z=$(int "$4")
-		[ "$x" -ne 0 ] || [ "$y" -ne 0 ] && motors -d g -x "$x" -y "$y"
+		set -- -s "$FAST"
+		if [ "${x#-}" -ge "$LONG_X" ] || [ "${y#-}" -ge "$LONG_Y" ]; then
+			set -- -s "$SLOW"
+			x=$(to_end "$x" $END_X) y=$(to_end "$y" $END_Y)
+			[ "$(motors -b)" = 1 ] && head_stop
+		fi
+		[ "$x" -ne 0 ] || [ "$y" -ne 0 ] && motors -d g "$@" -x "$x" -y "$y"
 		[ "$z" -ne 0 ] && zoom_to $(($(zoom_now) + z))
 		;;
 	in) zoom_to $(($(zoom_now) + ZOOM_STEP)) ;;
@@ -66,11 +104,30 @@ case "$1" in
 	moving)
 		if [ "$(motors -b)" = 1 ] || ! flock -n "$LOCK" true; then echo 1; else echo 0; fi
 		;;
-	stop) [ "$2" = zoom ] || motors -d s ;;
+	stop) [ "$2" = zoom ] || head_stop ;;
 	home) ptz_presets 0 ;;
+	presets)
+		ptz_presets -g
+		p=$(motors -p)
+		echo "90,$p,White light on/off"
+		echo "91,$p,White light off"
+		echo "92,$p,Night vision auto"
+		echo "93,$p,Night vision on"
+		echo "94,$p,Night vision off"
+		;;
+	preset)
+		case "$2" in
+			90) ubia-light white toggle ;;
+			91) ubia-light white off ;;
+			92) ubia-light mode auto ;;
+			93) ubia-light mode night ;;
+			94) ubia-light mode day ;;
+			*) ptz_presets "$2" ;;
+		esac
+		;;
 	sethome) ptz_presets -a 0 "" ;;
 	*)
-		echo "Usage: $0 abs X Y Z | rel DX DY DZ | pos | moving | stop WHAT | in | out | home | sethome" >&2
+		echo "Usage: $0 abs X Y Z | rel DX DY DZ | pos | moving | stop WHAT | in | out | home | sethome | presets | preset N" >&2
 		exit 1
 		;;
 esac

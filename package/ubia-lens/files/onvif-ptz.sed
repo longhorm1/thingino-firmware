@@ -25,6 +25,8 @@
 	s|\("move_y": \).*|\1"/usr/sbin/ubia-ptz abs 0 %f 0",|
 	s|\("move_in": \).*|\1"/usr/sbin/ubia-ptz in",|
 	s|\("move_out": \).*|\1"/usr/sbin/ubia-ptz out",|
+	s|\("get_presets": \).*|\1"/usr/sbin/ubia-ptz presets",|
+	s|\("move_preset": \).*|\1"/usr/sbin/ubia-ptz preset %d",|
 	s|\("move_stop": \).*|\1"/usr/sbin/ubia-ptz stop %s",|
 	s|\("zoom": \).*|\1true|
 }

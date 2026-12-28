@@ -1,0 +1,72 @@
+#!/bin/sh
+# ubia-light: white light, infrared and the IR-cut filters of the UBIA Zeratul.
+#
+#   white on|off|toggle|read | mode auto|day|night | filter day|night | watch
+#
+# Both filters are latching: a short pulse on one coil moves the filter, and
+# the coil must be off again afterwards. ric drives a single pair of pins, so
+# it writes 1 (day) or 0 (night) to $FIFO instead, and "watch" moves both
+# filters. The lens is refocused after a change: infrared focuses elsewhere.
+
+WHITE=84
+DAY_COILS="66 68"
+NIGHT_COILS="67 69"
+FIFO=/run/ubia-ircut
+STATE=/run/ubia-ircut.state
+
+coils_off() {
+	for p in $DAY_COILS $NIGHT_COILS; do gpio set "$p" 0 >/dev/null 2>&1; done
+}
+
+filter() {
+	case "$1" in
+		day) coils=$DAY_COILS colour=128 ;;
+		night) coils=$NIGHT_COILS colour=0 ;;
+		*) return 1 ;;
+	esac
+	trap 'coils_off; exit 1' INT TERM
+	coils_off
+	for p in $coils; do gpio set "$p" 1 >/dev/null 2>&1; done
+	usleep 250000
+	coils_off
+	trap - INT TERM
+	echo "$1" >"$STATE"
+	# ric switches only the first sensor to black and white.
+	raptorctl rvd set-saturation $colour --sensor 1 >/dev/null 2>&1
+}
+
+watch() {
+	rm -f "$FIFO"
+	mkfifo "$FIFO" || exit 1
+	# Open for both directions: ric must never wait for a reader.
+	exec 3<>"$FIFO"
+	while read -r -n 1 c <&3; do
+		case "$c" in
+			1) want=day ;;
+			0) want=night ;;
+			*) continue ;;
+		esac
+		last=$(cat "$STATE" 2>/dev/null)
+		filter "$want"
+		logger -t ubia-light "filter: $want"
+		# The first position after boot is left to S60ubia-focus.
+		if [ -n "$last" ] && [ "$last" != "$want" ]; then
+			sleep 3
+			ubia-lens af 3<&- >/dev/null 2>&1
+		fi
+	done
+}
+
+case "$1 $2" in
+	"white on") gpio set $WHITE 1 >/dev/null ;;
+	"white off") gpio set $WHITE 0 >/dev/null ;;
+	"white toggle") gpio toggle $WHITE >/dev/null ;;
+	"white read") gpio read $WHITE ;;
+	"mode auto" | "mode day" | "mode night") raptorctl ric mode "$2" >/dev/null ;;
+	"filter day" | "filter night") filter "$2" ;;
+	"watch ") watch ;;
+	*)
+		echo "Usage: $0 white on|off|toggle|read | mode auto|day|night | filter day|night | watch" >&2
+		exit 1
+		;;
+esac

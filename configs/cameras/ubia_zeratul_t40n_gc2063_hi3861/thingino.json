@@ -6,7 +6,8 @@
     "ircut": "TODO TODO",
     "mmc_cd": "TODO (SD slot on MMC0/13060000.msc)",
     "sda": "TODO",
-    "scl": "TODO"
+    "scl": "TODO",
+    "speaker": 63
   },
   "motors": {
     "gpio_invert": false,
