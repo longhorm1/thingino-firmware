@@ -1,5 +1,10 @@
 # UBIA Zeratul — MCU (ttyS2) protocol & opcode table
 
+> **SPROSTOWANIE (2026-12-28):** obrot i pochylenie NIE ida przez MCU na ttyS2. To dwa silniki krokowe
+> na GPIO procesora (fabryczny `t40_motor.ko`, `/dev/motor`): pan 109 111 110 108, tilt 107 112 105 106,
+> zakres 3200 x 1200 polkrokow. MCU obsluguje zasilanie i wybudzanie; 0xDC to typ wybudzenia, nie ruch,
+> nie wysylac. Opisy ruchu glowicy przez MCU ponizej sa bledne.
+
 Reverse-engineered statically from stock `/bin/ubia_first` (MIPS, stripped) — 2026-12-27.
 
 ## Frame format (SoC <-> pan/tilt MCU, /dev/ttyS2)

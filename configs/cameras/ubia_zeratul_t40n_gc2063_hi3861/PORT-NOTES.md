@@ -1,5 +1,10 @@
 # Port thingino: UBIA/UBox "Zeratul" (T40N + GC2063 + Hi3861L + PTZ)
 
+> **SPROSTOWANIE (2026-12-28):** obrot i pochylenie NIE ida przez MCU na ttyS2. To dwa silniki krokowe
+> na GPIO procesora (fabryczny `t40_motor.ko`, `/dev/motor`): pan 109 111 110 108, tilt 107 112 105 106,
+> zakres 3200 x 1200 polkrokow. MCU obsluguje zasilanie i wybudzanie; 0xDC to typ wybudzenia, nie ruch,
+> nie wysylac. Opisy ruchu glowicy przez MCU ponizej sa bledne.
+
 ## Sprzęt (potwierdzone z żywej kamery)
 - SoC: Ingenic **T40N** (xburst2, MIPS), jądro **Linux 4.4.94** (== jądro T40 w thingino)
 - Sensor: **GC2063** (1080p)
