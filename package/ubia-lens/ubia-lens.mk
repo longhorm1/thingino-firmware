@@ -28,6 +28,7 @@ define UBIA_LENS_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/recordings.cgi $(TARGET_DIR)/var/www/x/recordings.cgi
 	$(INSTALL) -D -m 0644 $(@D)/nagrania.html $(TARGET_DIR)/var/www/nagrania.html
 	$(INSTALL) -D -m 0755 $(@D)/S30ubia-light $(TARGET_DIR)/etc/init.d/S30ubia-light
+	$(INSTALL) -D -m 0755 $(@D)/S32ubia-csi $(TARGET_DIR)/etc/init.d/S32ubia-csi
 	$(INSTALL) -D -m 0755 $(@D)/S35ubia-lens $(TARGET_DIR)/etc/init.d/S35ubia-lens
 	$(INSTALL) -D -m 0755 $(@D)/S60ubia-focus $(TARGET_DIR)/etc/init.d/S60ubia-focus
 	$(INSTALL) -D -m 0755 $(@D)/S61ubia-record $(TARGET_DIR)/etc/init.d/S61ubia-record

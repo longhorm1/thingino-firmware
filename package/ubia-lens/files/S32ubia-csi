@@ -1,0 +1,44 @@
+#!/bin/sh
+# The receiver of the two lenses waits for a time, the settle time, before it
+# reads a line. The driver picks 6 for the 195 Mbit/s of these sensors, which
+# is on the edge: the moving lens, at the end of the longer cable, lost up to
+# two frames a second. After some of them the picture stayed a line off until
+# the next one, and that swaps the colours: it turned purple for seconds.
+# Measured: 11 to 32 lose nothing, 40 loses the fixed lens. Both lenses share
+# the registers, for the two clock and the data lanes.
+#
+# The driver sets its own value when the video starts, so this comes after.
+
+SETTLE=20
+REGS="0x10022160 0x100221e0 0x10022260 0x100222e0 0x10022360"
+FRAMES=/proc/jz/isp/isp-w02
+
+running() {
+	# "(FRAMES, 0, 0, 0), (FRAMES, 0, 0, 0), ..." of both lenses
+	sed -n 2p $FRAMES 2>/dev/null | grep -qE '^\([1-9][0-9]*,[^)]*\), \([1-9]'
+}
+
+apply() {
+	i=0
+	until running; do
+		i=$((i + 1))
+		[ $i -gt 120 ] && logger -t ubia-csi "no video" && return 1
+		sleep 0.5
+	done
+	for r in $REGS; do devmem "$r" 32 $SETTLE; done
+	logger -t ubia-csi "settle time $SETTLE"
+}
+
+case "$1" in
+	start)
+		echo "Setting the timing of the lenses"
+		apply </dev/null >/dev/null 2>&1 &
+		;;
+	stop) ;;
+	restart) apply ;;
+	*)
+		echo "Usage: $0 {start|stop|restart}"
+		exit 1
+		;;
+esac
+exit 0
