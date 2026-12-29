@@ -27,6 +27,7 @@ define UBIA_LENS_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/S35ubia-lens $(TARGET_DIR)/etc/init.d/S35ubia-lens
 	$(INSTALL) -D -m 0755 $(@D)/S60ubia-focus $(TARGET_DIR)/etc/init.d/S60ubia-focus
 	$(INSTALL) -D -m 0755 $(@D)/S61ubia-record $(TARGET_DIR)/etc/init.d/S61ubia-record
+	$(INSTALL) -D -m 0755 $(@D)/S62ubia-battery $(TARGET_DIR)/etc/init.d/S62ubia-battery
 endef
 
 # thingino-onvif installs onvif.json with its own ranges and commands.
@@ -57,5 +58,15 @@ define UBIA_LENS_WEB_LOGIN
 	fi
 endef
 UBIA_LENS_TARGET_FINALIZE_HOOKS += UBIA_LENS_WEB_LOGIN
+
+# With two lenses rvd cannot start twice in one boot: reboot instead.
+define UBIA_LENS_RAPTOR_RESTART
+	f=$(TARGET_DIR)/etc/init.d/S31raptor; \
+	if [ -f $$f ] && ! grep -q ubia_reboot $$f; then \
+		awk -f $(UBIA_LENS_PKGDIR)/files/raptor-two-lenses.awk $$f > $(BUILD_DIR)/S31raptor.ubia && \
+		$(INSTALL) -m 0755 $(BUILD_DIR)/S31raptor.ubia $$f; \
+	fi
+endef
+UBIA_LENS_TARGET_FINALIZE_HOOKS += UBIA_LENS_RAPTOR_RESTART
 
 $(eval $(generic-package))

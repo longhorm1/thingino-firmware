@@ -1,0 +1,42 @@
+#!/bin/sh
+# Report battery level and external power to Home Assistant (a local webhook):
+# at once when the power is plugged or pulled, otherwise once a minute.
+# /etc/ubia-battery.conf holds URL=http://home-assistant:8123/api/webhook/<id>
+
+CONF=/etc/ubia-battery.conf
+STATUS=/tmp/hi3861_status
+PIDFILE=/run/ubia-battery.pid
+
+value() { sed -n "s/^$1=//p" $STATUS 2>/dev/null; }
+
+report() {
+	last= next=0
+	while sleep 5; do
+		read -r up _ </proc/uptime
+		up=${up%.*}
+		battery=$(value BATTERY) power=$(value POWER)
+		[ -n "$battery" ] && [ -n "$power" ] || continue
+		[ "$power" = "$last" ] && [ "$up" -lt $next ] && continue
+		if curl -s -f -m 8 -o /dev/null -d "battery=$battery&power=$power&adc=$(value BATTERY_ADC)" "$URL"; then
+			last=$power next=$((up + 60))
+		else
+			next=$((up + 15)) last=$power	# try again soon
+		fi
+	done
+}
+
+case "$1" in
+	start)
+		URL=
+		[ -r $CONF ] && . $CONF
+		[ -n "$URL" ] || exit 0
+		report </dev/null >/dev/null 2>&1 &
+		echo $! >$PIDFILE
+		;;
+	stop)
+		[ -f $PIDFILE ] && kill "$(cat $PIDFILE)" 2>/dev/null
+		rm -f $PIDFILE
+		;;
+	restart) "$0" stop; "$0" start ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

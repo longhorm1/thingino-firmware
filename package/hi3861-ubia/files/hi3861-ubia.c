@@ -56,7 +56,7 @@
 #define MSG_CONNECT_RSP  0x04
 #define MSG_STATUS_REQ   0x05
 #define MSG_STATUS_RSP   0x06
-#define MSG_ADC          0x0c	/* about once a second: RSSI, battery ADC */
+#define MSG_ADC          0x0c	/* once a second: RSSI, battery ADC, power */
 #define MSG_KEY_WRONG    0x19
 #define MSG_REBOOT_REQ   0x1b
 #define MSG_DHCP         0x2a
@@ -89,6 +89,7 @@ static struct {
 	int have_mac, have_ip;
 	int32_t rssi;
 	uint16_t adc;
+	int power;		/* 1: external power, 0: on battery, -1: not known */
 	uint8_t mac[6], ip[4], mask[4], gw[4], dns[4], dns2[4];
 	unsigned mcu_asked;
 	int answered;
@@ -207,6 +208,29 @@ static int load_conf(const char *path, char *ssid, char *key)
 	return ssid[0] && key[0] ? 0 : -1;
 }
 
+/* ---- battery ---- */
+
+/*
+ * Battery level in percent, the way the stock ubia_first computes it: the ADC
+ * value gives an index into its table of 300 entries, which is linear (within
+ * 1 %) between these points.
+ */
+static int battery_percent(unsigned adc)
+{
+	static const struct { short idx, pct; } t[] = {
+		{ 7, 0 }, { 38, 3 }, { 230, 98 }, { 236, 100 },
+	};
+	int i, idx = (int)(adc * 100 / 273) - 1100;
+
+	if (idx <= t[0].idx)
+		return 0;
+	for (i = 1; i < (int)(sizeof(t) / sizeof(t[0])); i++)
+		if (idx <= t[i].idx)
+			return t[i - 1].pct + (idx - t[i - 1].idx) *
+				(t[i].pct - t[i - 1].pct) / (t[i].idx - t[i - 1].idx);
+	return 100;
+}
+
 /* ---- status file for hi3861-net, wlan and the web interface ---- */
 
 static void put_ip(FILE *f, const char *name, const uint8_t *a)
@@ -235,6 +259,8 @@ static void write_status(void)
 	put_ip(f, "DNS", st.dns);
 	put_ip(f, "DNS2", st.dns2);
 	fprintf(f, "BATTERY_ADC=%u\nMCU_ASKED=%u\n", st.adc, st.mcu_asked);
+	if (st.adc && st.power >= 0)
+		fprintf(f, "BATTERY=%d\nPOWER=%d\n", battery_percent(st.adc), st.power);
 	if (fclose(f) || rename(tmp, status_path))
 		unlink(tmp);
 }
@@ -288,6 +314,10 @@ static int handle_chip(const uint8_t *m, size_t len)
 		if (st.rssi == 0x7fffffff || st.rssi > 0 || st.rssi < -127)
 			st.rssi = 0;
 		st.adc = m[8] | m[9] << 8;
+		if (len > 0x0a && st.power != (m[0x0a] != 0)) {
+			st.power = m[0x0a] != 0;
+			return 1;
+		}
 		return 0;
 	case MSG_KEY_WRONG:
 		printf("the chip reports a wrong passphrase\n");
@@ -482,6 +512,7 @@ int main(int argc, char **argv)
 	/* The MCU comes first: without it the power goes, Wi-Fi or not. */
 	mcu = mcu_open();
 	mcu_send(mcu, 0xee, (const uint8_t[]){ 0x01 }, 1);
+	st.power = -1;
 	started = last_rx = now_s();
 	a2_at = started + 3;
 	write_status();
