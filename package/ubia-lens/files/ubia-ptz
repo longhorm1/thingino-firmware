@@ -13,8 +13,9 @@
 #
 # ONVIF clients have no button for the lights, but all of them can call a
 # preset, so the numbers from 90 on are the lights, the picture quality and
-# saving the home position. Home is preset 0, where S59motor also takes the
-# head after boot, plus the zoom in HOME_ZOOM, which S60ubia-focus restores.
+# saving the home position, the speed of turning by hand and following people.
+# Home is preset 0, where S59motor also takes the head after boot, plus the
+# zoom in HOME_ZOOM, which S60ubia-focus restores.
 
 ZOOM_STEP=127
 # Like the head: a relative zoom this long goes on until the stop.
@@ -23,13 +24,15 @@ ZOOM=/run/ubia-lens.zoom
 GLIDE=/run/ubia-lens.glide
 LOCK=/run/ubia-ptz.lock
 HOME_ZOOM=/etc/ubia-home-zoom
+TRACK=/etc/init.d/S63ubia-track
+HOLD=/run/ubia-track.hold
 
 # A client that turns the head while a button is held asks for a long way and
 # stops it on release. Such a move goes on to the end of the range, because
 # moves sent while the head runs queue up in the driver and go on after a
-# stop. The stop arrives a moment late, so go slower there.
+# stop. The stop arrives a moment late: the faster, the farther past.
 FAST=900
-SLOW=450
+SPEED=/etc/ubia-ptz-speed	# slow, medium or fast
 LONG_X=640
 LONG_Y=300
 END_X=3200
@@ -49,6 +52,14 @@ to_end() {
 		0) echo 0 ;;
 		-*) echo "-$2" ;;
 		*) echo "$2" ;;
+	esac
+}
+
+hand_speed() {
+	case "$(cat $SPEED 2>/dev/null)" in
+		slow) echo 200 ;;
+		fast) echo $FAST ;;
+		*) echo 450 ;;
 	esac
 }
 
@@ -80,6 +91,13 @@ set_home() {
 		3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
 }
 
+# Somebody who turns the head by hand wants it to stay there for a while.
+case "$1 $2" in
+	abs*|rel*|zoom*|in*|out*|home*|"preset 0")
+		[ -z "$UBIA_TRACK" ] && [ -f /run/ubia-track.state ] && touch $HOLD
+		;;
+esac
+
 case "$1" in
 	abs)
 		x=$(int "$2") y=$(int "$3") z=$(int "$4")
@@ -93,9 +111,8 @@ case "$1" in
 		;;
 	rel)
 		x=$(int "$2") y=$(int "$3") z=$(int "$4")
-		set -- -s "$FAST"
+		set -- -s "$(hand_speed)"
 		if [ "${x#-}" -ge "$LONG_X" ] || [ "${y#-}" -ge "$LONG_Y" ]; then
-			set -- -s "$SLOW"
 			x=$(to_end "$x" $END_X) y=$(to_end "$y" $END_Y)
 			[ "$(motors -b)" = 1 ] && head_stop
 		fi
@@ -147,6 +164,11 @@ case "$1" in
 		echo "96,$p,Best quality fixed lens"
 		echo "97,$p,Normal quality"
 		echo "98,$p,Save as home"
+		echo "99,$p,Turn slowly"
+		echo "100,$p,Turn at medium speed"
+		echo "101,$p,Turn fast"
+		echo "102,$p,Follow people"
+		echo "103,$p,Do not follow people"
 		;;
 	preset)
 		case "$2" in
@@ -160,6 +182,11 @@ case "$1" in
 			0) go_home ;;
 			97) ubia-quality normal ;;
 			98) set_home ;;
+			99) echo slow >$SPEED ;;
+			100) echo medium >$SPEED ;;
+			101) echo fast >$SPEED ;;
+			102) $TRACK on >/dev/null 2>&1 </dev/null ;;
+			103) $TRACK off >/dev/null 2>&1 </dev/null ;;
 			*) ptz_presets "$2" ;;
 		esac
 		;;

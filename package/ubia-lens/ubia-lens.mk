@@ -13,6 +13,9 @@ define UBIA_LENS_BUILD_CMDS
 		$(TARGET_LDFLAGS) -o $(@D)/ubia-lens $(@D)/ubia-lens.c
 	$(TARGET_CC) $(TARGET_CFLAGS) -std=c99 -D_DEFAULT_SOURCE -D_FILE_OFFSET_BITS=64 \
 		-Wall -Wextra $(TARGET_LDFLAGS) -o $(@D)/ubia-recordings $(@D)/ubia-recordings.c
+	# -rdynamic: the detector library is to find the open and ioctl in here
+	$(TARGET_CC) $(TARGET_CFLAGS) -U_FORTIFY_SOURCE -std=gnu99 -Wall -Wextra -rdynamic \
+		$(TARGET_LDFLAGS) -o $(@D)/ubia-track $(@D)/ubia-track.c -ldl -lm
 endef
 
 define UBIA_LENS_INSTALL_TARGET_CMDS
@@ -21,6 +24,7 @@ define UBIA_LENS_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/ubia-light $(TARGET_DIR)/usr/sbin/ubia-light
 	$(INSTALL) -D -m 0755 $(@D)/ubia-quality $(TARGET_DIR)/usr/sbin/ubia-quality
 	$(INSTALL) -D -m 0755 $(@D)/ubia-recordings $(TARGET_DIR)/usr/sbin/ubia-recordings
+	$(INSTALL) -D -m 0755 $(@D)/ubia-track $(TARGET_DIR)/usr/sbin/ubia-track
 	$(INSTALL) -D -m 0755 $(@D)/recordings.cgi $(TARGET_DIR)/var/www/x/recordings.cgi
 	$(INSTALL) -D -m 0644 $(@D)/nagrania.html $(TARGET_DIR)/var/www/nagrania.html
 	$(INSTALL) -D -m 0755 $(@D)/S30ubia-light $(TARGET_DIR)/etc/init.d/S30ubia-light
@@ -28,6 +32,7 @@ define UBIA_LENS_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/S60ubia-focus $(TARGET_DIR)/etc/init.d/S60ubia-focus
 	$(INSTALL) -D -m 0755 $(@D)/S61ubia-record $(TARGET_DIR)/etc/init.d/S61ubia-record
 	$(INSTALL) -D -m 0755 $(@D)/S62ubia-battery $(TARGET_DIR)/etc/init.d/S62ubia-battery
+	$(INSTALL) -D -m 0755 $(@D)/S63ubia-track $(TARGET_DIR)/etc/init.d/S63ubia-track
 endef
 
 # thingino-onvif installs onvif.json with its own ranges and commands.

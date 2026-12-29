@@ -1,0 +1,54 @@
+#!/bin/sh
+# Following people with the head and the zoom, if it is switched on.
+# "on" and "off" are remembered; ubia-ptz calls them for presets 102 and 103.
+
+DAEMON=/usr/sbin/ubia-track
+CONF=/etc/ubia-track
+LOOP=/run/ubia-track.pid
+
+running() { [ -s $LOOP ] && kill -0 "$(cat $LOOP)" 2>/dev/null; }
+
+start() {
+	[ "$(cat $CONF 2>/dev/null)" = on ] || return 0
+	running && return 0
+	[ -x $DAEMON ] || return 1
+	rm -f /run/ubia-track.hold
+	# It would log every single frame that is taken.
+	raptorctl rvd set-log-level warn
+	# The panel should not have to wait for the network to load.
+	echo watch >/run/ubia-track.state
+	setsid "$0" loop </dev/null >/dev/null 2>&1 \
+		3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+	echo $! >$LOOP
+}
+
+stop() {
+	if running; then
+		kill "$(cat $LOOP)"
+		killall ubia-track 2>/dev/null
+		[ "$(cat /run/ubia-track.state 2>/dev/null)" = follow ] && back=1
+	fi
+	rm -f $LOOP /run/ubia-track.state
+	[ -z "$back" ] || ubia-ptz home
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart) stop; sleep 1; start ;;
+	on) echo on >$CONF; start ;;
+	off) echo off >$CONF; stop ;;
+	loop)
+		echo $$ >$LOOP
+		# Give up when it cannot even start.
+		quick=0
+		while [ $quick -lt 5 ]; do
+			t=$(cut -d. -f1 /proc/uptime)
+			nice -n 5 $DAEMON
+			[ $(($(cut -d. -f1 /proc/uptime) - t)) -lt 20 ] && quick=$((quick + 1)) || quick=0
+			sleep 3
+		done
+		echo failed >/run/ubia-track.state
+		;;
+	*) echo "Usage: $0 {start|stop|restart|on|off}"; exit 1 ;;
+esac

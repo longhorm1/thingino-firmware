@@ -19,7 +19,9 @@
  *
  * Without -d the arguments are sent to the running daemon:
  *   status | home | af | refocus | zoom POS | step STEPS | glide in|out |
- *   focus STEPS | ircut 0|1 | cancel
+ *   follow POS | focus STEPS | ircut 0|1 | cancel
+ * "follow" is a zoom that only puts the focus where it was best last time,
+ * without looking for the best place: that takes no longer than the zoom.
  * Requests wait for their turn, but a newer zoom ends a focusing, and "cancel"
  * does so at once. A glide goes on while /run/ubia-lens.glide exists: a stop
  * that overtakes the start still counts that way.
@@ -410,7 +412,7 @@ static int get_steady_fv(uint32_t *fv, uint32_t before)
 static int is_zoom(const char *req)
 {
 	return !strncmp(req, "zoom", 4) || !strncmp(req, "step", 4) ||
-	       !strncmp(req, "glide", 5);
+	       !strncmp(req, "glide", 5) || !strncmp(req, "follow", 6);
 }
 
 /* Queues the next request, or does it if it is one that cannot wait. */
@@ -714,6 +716,15 @@ static void answer(int fd, const char *req)
 			snprintf(out, sizeof(out), "ok sharpness %u\n", (unsigned)fv);
 		else if (cancelled)
 			strcpy(out, "cancelled\n");
+	} else if (sscanf(req, "follow %d", &v) == 1) {
+		int ret = lens.zoom < 0 ? home() : 0;
+
+		if (!ret)
+			ret = zoom_to(v);
+		if (!ret && !cancelled)
+			focus_settle(offset - moved, 0);
+		if (!ret)
+			snprintf(out, sizeof(out), "ok zoom %d\n", lens.zoom);
 	} else if (is_zoom(req)) {
 		int ret;
 
@@ -871,7 +882,7 @@ int main(int argc, char **argv)
 	}
 	if (optind == argc) {
 		fprintf(stderr, "usage: ubia-lens status | home | af | refocus | zoom POS |"
-			" step STEPS | glide in|out | focus STEPS | ircut 0|1 | cancel\n");
+			" step STEPS | glide in|out | follow POS | focus STEPS | ircut 0|1 | cancel\n");
 		return 2;
 	}
 	return client(argc - optind, argv + optind);

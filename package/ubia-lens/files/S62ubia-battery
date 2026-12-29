@@ -1,6 +1,7 @@
 #!/bin/sh
-# Report battery level, external power and the memory card to Home Assistant (a
-# local webhook): at once when power or card come or go, otherwise once a minute.
+# Report battery level, external power, the memory card, the speed of turning
+# and whether people are being followed to Home Assistant (a local webhook): at
+# once when one of the last four changes, otherwise once a minute.
 # /etc/ubia-battery.conf holds URL=http://home-assistant:8123/api/webhook/<id>
 
 CONF=/etc/ubia-battery.conf
@@ -27,19 +28,22 @@ space() { [ "$card" = ok ] && df -k $CARD | awk 'END { print "&card_used=" $3 "&
 
 report() {
 	last= next=0 seen=
-	while sleep 5; do
+	while sleep 2; do
 		read -r up _ </proc/uptime
 		up=${up%.*}
 		battery=$(value BATTERY) power=$(value POWER)
 		[ -n "$battery" ] && [ -n "$power" ] || continue
-		card=$(card)
+		card=$(card) speed=$(cat /etc/ubia-ptz-speed 2>/dev/null)
+		speed=${speed:-medium}
+		track=$(cat /run/ubia-track.state 2>/dev/null)
+		track=${track:-off}
 		# It takes a moment to mount a new card.
 		[ "$card" = "$seen" ] || { seen=$card; continue; }
-		[ "$power$card" = "$last" ] && [ "$up" -lt $next ] && continue
-		if curl -s -f -m 8 -o /dev/null -d "battery=$battery&power=$power&adc=$(value BATTERY_ADC)&card=$card$(space)" "$URL"; then
-			last=$power$card next=$((up + 60))
+		[ "$power$card$speed$track" = "$last" ] && [ "$up" -lt $next ] && continue
+		if curl -s -f -m 8 -o /dev/null -d "battery=$battery&power=$power&adc=$(value BATTERY_ADC)&speed=$speed&track=$track&card=$card$(space)" "$URL"; then
+			last=$power$card$speed$track next=$((up + 60))
 		else
-			next=$((up + 15)) last=$power$card	# try again soon
+			next=$((up + 15)) last=$power$card$speed$track	# try again soon
 		fi
 	done
 }
