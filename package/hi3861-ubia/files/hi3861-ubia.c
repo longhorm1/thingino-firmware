@@ -109,6 +109,7 @@
 #define STATUS_RETRY_S   3
 #define CONNECT_RETRY_S  30
 #define NO_ANSWER_S      30	/* after start, then power cycle once */
+#define NO_SERVER_S      60	/* uptime; later only the daemon has restarted */
 #define SILENCE_S        20	/* the chip reports about once a second */
 
 static const char *conf_path = "/etc/wpa_supplicant.conf";
@@ -134,6 +135,8 @@ static struct {
 	int answered;
 	int woke, reason;	/* out of sleep, and what for (1, 8: motion) */
 	int warm;		/* just taken over from the sleeping chip */
+	int no_server;		/* the chip woke the camera, but nobody asked it to */
+	int cycled;		/* this start comes from claim_power_cycle() */
 	int level;		/* sensitivity of the motion sensor */
 	int32_t chip_time;
 	unsigned motions;
@@ -438,7 +441,7 @@ static int handle_chip(const uint8_t *m, size_t len)
 		return 0;
 	if (!st.answered) {
 		st.answered = 1;
-		unlink(marker_path);
+		st.cycled = unlink(marker_path) == 0;
 	}
 	switch (m[0]) {
 	case MSG_STATUS_RSP:
@@ -455,13 +458,11 @@ static int handle_chip(const uint8_t *m, size_t len)
 			st.woke = m[4];
 			st.reason = m[5];
 			st.chip_time = get32(m + 0x18);
-			/*
-			 * Not only if st.woke: without an answer from the
-			 * server it wakes the camera with woke 0, reason 3.
-			 * After a reset it has neither time nor addresses.
-			 */
 			clock_from_chip(st.chip_time);
-			still_connected(m);
+			if (st.woke)
+				still_connected(m);
+			else
+				st.no_server = st.chip_time >= CLOCK_OK;
 		}
 		printf("chip answered: woke %u, reason %u, motion level %u, clock %d\n",
 		       m[4], m[5], m[0x22], (int)get32(m + 0x18));
@@ -826,6 +827,18 @@ int main(int argc, char **argv)
 			nl_send(nl, msg, build_sensor_hours(msg));
 			nl_send(nl, msg, build_mode_req(msg, MODE_MOTION + MOTION_LEVEL));
 			st.level = MOTION_LEVEL;
+		}
+		/*
+		 * Without an answer from the server the chip wakes the camera
+		 * too, but then keeps the network for itself. Only a reset
+		 * helps; after that it does not know the time.
+		 */
+		if (st.no_server) {
+			st.no_server = 0;
+			if (t < NO_SERVER_S && !st.cycled && claim_power_cycle()) {
+				printf("woken without the server, power cycle\n");
+				mcu_power_cycle();
+			}
 		}
 		if (nl >= 0 && st.warm) {
 			st.warm = 0;
