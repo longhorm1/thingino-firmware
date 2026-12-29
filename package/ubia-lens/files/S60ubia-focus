@@ -5,6 +5,7 @@
 
 PIDFILE=/run/ubia-focus.pid
 LOCK=/run/ubia-ptz.lock
+HOME_ZOOM=/etc/ubia-home-zoom
 
 watch() {
 	seen=
@@ -37,6 +38,9 @@ case "$1" in
 		echo "Focusing whenever the head has turned"
 		watch </dev/null >/dev/null 2>&1 &
 		echo $! >$PIDFILE
+		# S59motor takes the head home; the zoom waits until the lens is up.
+		zoom=$(cat $HOME_ZOOM 2>/dev/null)
+		[ "${zoom:-0}" -gt 0 ] && [ ! -e /run/ubia-lens.zoom ] && ubia-ptz zoom "$zoom"
 		;;
 	stop)
 		kill "$(cat $PIDFILE 2>/dev/null)" 2>/dev/null

@@ -1,26 +1,45 @@
 #!/bin/sh
-# Report battery level and external power to Home Assistant (a local webhook):
-# at once when the power is plugged or pulled, otherwise once a minute.
+# Report battery level, external power and the memory card to Home Assistant (a
+# local webhook): at once when power or card come or go, otherwise once a minute.
 # /etc/ubia-battery.conf holds URL=http://home-assistant:8123/api/webhook/<id>
 
 CONF=/etc/ubia-battery.conf
 STATUS=/tmp/hi3861_status
 PIDFILE=/run/ubia-battery.pid
+CARD=/mnt/mmcblk0p1
 
 value() { sed -n "s/^$1=//p" $STATUS 2>/dev/null; }
 
+# PD26 is the contact in the slot. A card in there that cannot be written to
+# (not mounted, or read-only after an error) does not record anything.
+card() {
+	if [ "$(gpio-diag level PD26 2>/dev/null)" = 1 ]; then
+		echo none
+	elif grep -q " $CARD [^ ]* rw" /proc/mounts; then
+		echo ok
+	else
+		echo error
+	fi
+}
+
+# used and total kilobytes
+space() { [ "$card" = ok ] && df -k $CARD | awk 'END { print "&card_used=" $3 "&card_total=" $2 }'; }
+
 report() {
-	last= next=0
+	last= next=0 seen=
 	while sleep 5; do
 		read -r up _ </proc/uptime
 		up=${up%.*}
 		battery=$(value BATTERY) power=$(value POWER)
 		[ -n "$battery" ] && [ -n "$power" ] || continue
-		[ "$power" = "$last" ] && [ "$up" -lt $next ] && continue
-		if curl -s -f -m 8 -o /dev/null -d "battery=$battery&power=$power&adc=$(value BATTERY_ADC)" "$URL"; then
-			last=$power next=$((up + 60))
+		card=$(card)
+		# It takes a moment to mount a new card.
+		[ "$card" = "$seen" ] || { seen=$card; continue; }
+		[ "$power$card" = "$last" ] && [ "$up" -lt $next ] && continue
+		if curl -s -f -m 8 -o /dev/null -d "battery=$battery&power=$power&adc=$(value BATTERY_ADC)&card=$card$(space)" "$URL"; then
+			last=$power$card next=$((up + 60))
 		else
-			next=$((up + 15)) last=$power	# try again soon
+			next=$((up + 15)) last=$power$card	# try again soon
 		fi
 	done
 }
