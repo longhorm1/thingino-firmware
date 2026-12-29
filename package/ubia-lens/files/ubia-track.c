@@ -13,6 +13,10 @@
  * lens then keeps the person in the middle, and the zoom at a useful size.
  * When nobody has been seen for a while the head goes home.
  *
+ * The camera may hang from a ceiling or stand on a table. The detector only
+ * knows people the right way up, so every now and then it gets the picture
+ * turned round, and more often once that has shown somebody.
+ *
  * It runs apart from the video daemon, so nothing here can stop the picture.
  *
  *   ubia-track [-n] [-v] [-l LIBDIR]     follow (-n: only say what it sees)
@@ -66,12 +70,18 @@
 #define HOME_MS    10000	/* then go home */
 #define HOLD_S     20		/* leave the head alone after a turn by hand */
 
+#define OTHER_COST 220		/* that far off it must be somebody else */
+#define OTHER_MS   1500		/* who gets followed after this long */
+#define ZOOM_LOOKS 5		/* in a row that find the person too small */
+
 #define DEAD_X     60		/* pixels off the middle that do not matter */
 #define DEAD_Y     50
 #define TURN_S     0.35f	/* how long a turn should take */
 #define SPEED_MIN  120
 #define SPEED_MAX  900
-#define LEAD_S     0.30f
+#define LEAD_S     0.25f
+#define FRAME_AGE  120		/* ms, of a frame that just came; measured */
+#define PACE_S     0.45f	/* how slowly the pace of a person is learnt */
 #define SIZE_GOOD  0.50f	/* height of a person in the picture */
 #define SIZE_SMALL 0.36f
 #define SIZE_BIG   0.70f
@@ -181,6 +191,7 @@ struct ivs {
 };
 
 static struct ivs *net;
+static int flip;	/* the picture is upside down */
 static uint8_t *frame;
 
 static int find_nmem(void)
@@ -240,6 +251,27 @@ static int net_open(void)
 	return posix_memalign((void **)&frame, 4096, W * (H + 8) * 3 / 2) ? -1 : 0;
 }
 
+/* Turns the frame by 180 degrees. */
+static void turn_round(void)
+{
+	uint8_t *a = frame, *b = frame + W * H - 1;
+
+	for (; a < b; a++, b--) {
+		uint8_t t = *a;
+
+		*a = *b;
+		*b = t;
+	}
+	uint16_t *c = (uint16_t *)(frame + W * H), *d = (uint16_t *)(frame + FRAME_SIZE) - 1;
+
+	for (; c < d; c++, d--) {
+		uint16_t t = *c;
+
+		*c = *d;
+		*d = t;
+	}
+}
+
 /* Looks at the frame. Returns the number of people. */
 static int net_run(struct person *out, int max)
 {
@@ -253,6 +285,8 @@ static int net_run(struct person *out, int max)
 	f[5] = FRAME_SIZE;
 	f[7] = (int)(intptr_t)frame;
 	memcpy(f + 10, &us, sizeof(us));
+	if (flip)
+		turn_round();
 	if (net->prepare(net, f) < 0 || net->process(net, f) < 0 ||
 	    net->result(net, (void **)&res) || !res)
 		return -1;
@@ -264,7 +298,8 @@ static int net_run(struct person *out, int max)
 		memcpy(&score, b + 10, sizeof(score));
 		if (!(score >= SCORE_KEEP) || b[2] <= b[0] || b[3] <= b[1])
 			continue;
-		out[n++] = (struct person){ b[0], b[1], b[2], b[3], score };
+		out[n++] = flip ? (struct person){ W - b[2], H - b[3], W - b[0], H - b[1], score } :
+			(struct person){ b[0], b[1], b[2], b[3], score };
 	}
 	net->release(net, res);
 	return n;
@@ -384,6 +419,34 @@ static struct {
 	long long sent;
 } head;
 
+static struct {
+	long long t;
+	float pan, tilt;
+} trail[16];			/* where the head was lately */
+static unsigned trail_n;
+
+/* Where the head was at that time. */
+static void head_at(long long t, float *pan, float *tilt)
+{
+	*pan = head.pan;
+	*tilt = head.tilt;
+	for (unsigned i = trail_n; i > 1 && i + 14 > trail_n; i--) {
+		int b = (i - 1) % 16, a = (i - 2) % 16;
+		float k;
+
+		if (trail[b].t <= t)
+			return;
+		*pan = trail[a].pan;
+		*tilt = trail[a].tilt;
+		if (trail[a].t > t)
+			continue;
+		k = (float)(t - trail[a].t) / (trail[b].t - trail[a].t);
+		*pan += k * (trail[b].pan - trail[a].pan);
+		*tilt += k * (trail[b].tilt - trail[a].tilt);
+		return;
+	}
+}
+
 static int head_read(void)
 {
 	char out[160], *argv[] = { "motors", "-j", NULL }, *s;
@@ -396,6 +459,9 @@ static int head_read(void)
 	head.busy = busy || now_ms() - head.sent < 120;
 	head.pan = x;
 	head.tilt = y;
+	trail[trail_n % 16].t = now_ms();
+	trail[trail_n % 16].pan = x;
+	trail[trail_n++ % 16].tilt = y;
 	return 0;
 }
 
@@ -602,10 +668,10 @@ static struct aim from_moving(float x, float y, struct aim at, float ratio)
 			     LEVEL + atan2f(up, hypotf(u, ahead)) * STEPS_PER_RAD };
 }
 
-/* Where to look at a person: a little above the middle. */
+/* Where to look at a person: a little nearer to the head than to the feet. */
 static float aim_y(const struct person *p)
 {
-	return p->y1 + 0.45f * (p->y2 - p->y1);
+	return p->y1 + (flip ? 0.55f : 0.45f) * (p->y2 - p->y1);
 }
 
 static float aim_x(const struct person *p)
@@ -637,6 +703,10 @@ static struct {
 	long long seen;		/* by the moving lens, 0: not yet */
 	long long any;		/* by either lens */
 	long long zoomed, still;
+	float size;		/* height at no zoom, in pixels */
+	int small;		/* looks */
+	struct aim guess;	/* of the fixed lens; counts when it says so twice */
+	long long guessed;
 } who;
 
 static int look(int channel, struct person *p, int max)
@@ -663,6 +733,7 @@ static void follow_zoom(const struct person *p, float ratio, float off, long lon
 	int cut = p->y1 < 4 && p->y2 > H - 5;
 	int pos;
 
+	who.small = size <= SIZE_SMALL && p->score >= SCORE_NEW ? who.small + 1 : 0;
 	if (lens.fd >= 0 && lens.to != lens.pos)
 		return;
 	if (cut)
@@ -672,7 +743,7 @@ static void follow_zoom(const struct person *p, float ratio, float off, long lon
 	pos = pos_for(want);
 	if (abs(pos - lens.pos) < 30)
 		return;
-	if (pos > lens.pos ? off > 0.45f || t - who.zoomed < ZOOM_IN_MS :
+	if (pos > lens.pos ? who.small < ZOOM_LOOKS || off > 0.45f || t - who.zoomed < ZOOM_IN_MS :
 			     t - who.zoomed < ZOOM_OUT_MS)
 		return;
 	who.zoomed = t;
@@ -683,23 +754,19 @@ static void follow_zoom(const struct person *p, float ratio, float off, long lon
 static int follow(void)
 {
 	struct person p[16];
-	struct aim before, at, a[16], to;
+	struct aim at, a[16], to;
 	long long t0, t;
-	float ratio, dt, px, dx, dy, best = 1e9f;
-	int n, pick = -1, was_busy;
+	float ratio, dt, px, dx, dy, lead, dead_x, dead_y, best = 1e9f;
+	int n, pick = -1;
 
 	lens_update();
 	if (head_read())
 		return 1;
-	before = (struct aim){ head.pan, head.tilt };
-	was_busy = head.busy;
-	t0 = now_ms();
 	n = grab(MOVING) ? -1 : 0;
-	if (was_busy)
-		head_read();
 	t = now_ms();
-	/* The frame is about as old as the way from the sensor is long. */
-	at = (struct aim){ (before.pan + head.pan) / 2, (before.tilt + head.tilt) / 2 };
+	t0 = t - FRAME_AGE;
+	head_read();
+	head_at(t0, &at.pan, &at.tilt);
 	if (!n)
 		n = net_run(p, 16);
 	/* On the way between two zooms take the longer: that turns too little. */
@@ -708,13 +775,19 @@ static int follow(void)
 
 	dt = (t0 - who.seen) / 1000.0f;
 	for (int i = 0; i < n; i++) {
-		float d;
+		float d, h = (p[i].y2 - p[i].y1) / ratio;
 
 		a[i] = from_moving(aim_x(&p[i]), aim_y(&p[i]), at, ratio);
 		d = who.seen && dt < 2 ?
 			hypotf(a[i].pan - who.at.pan - who.v_pan * dt,
 			       a[i].tilt - who.at.tilt - who.v_tilt * dt) :
 			hypotf(a[i].pan - who.at.pan, a[i].tilt - who.at.tilt);
+		/* With two people in view stay with the one it is about. */
+		d /= px * ratio;
+		if (who.size > 0)
+			d += 150 * fabsf(logf(h / who.size));
+		if (who.size > 0 && d > OTHER_COST && t0 - who.seen < OTHER_MS)
+			continue;
 		if (d < best) {
 			best = d;
 			pick = i;
@@ -735,13 +808,20 @@ static int follow(void)
 		t = now_ms();
 		if (f >= 0) {
 			to = from_fixed(aim_x(&p[f]), aim_y(&p[f]));
+			int sure = t - who.guessed < 2000 &&
+				   hypotf(to.pan - who.guess.pan, to.tilt - who.guess.tilt) < 150;
+
+			who.guess = to;
+			who.guessed = t;
+			if (!sure)
+				return t - who.any < HOME_MS;
 			who.any = t;
 			who.at = to;
 			who.v_pan = who.v_tilt = 0;
 			if (lens.to > 0)
 				lens_zoom(0);
 			if (hypotf(to.pan - (head.busy ? head.to_pan : head.pan),
-				   to.tilt - (head.busy ? head.to_tilt : head.tilt)) > 90)
+				   to.tilt - (head.busy ? head.to_tilt : head.tilt)) > 60)
 				head_turn(to.pan, to.tilt);
 			return 1;
 		}
@@ -751,7 +831,7 @@ static int follow(void)
 	}
 
 	if (who.seen && dt > 0.05f && dt < 1) {
-		float k = 0.5f;
+		float k = dt / (dt + PACE_S);
 
 		who.v_pan += k * (clamp((a[pick].pan - who.at.pan) / dt, -500, 500) - who.v_pan);
 		who.v_tilt += k * (clamp((a[pick].tilt - who.at.tilt) / dt, -300, 300) - who.v_tilt);
@@ -759,17 +839,22 @@ static int follow(void)
 		who.v_pan = who.v_tilt = 0;
 	}
 	who.at = a[pick];
+	who.size = (p[pick].y2 - p[pick].y1) / ratio;
 	who.seen = who.any = t0;
 
 	/* Lead somebody who walks, but not the noise of somebody who stands. */
 	to = who.at;
+	lead = LEAD_S + (now_ms() - t0) / 1000.0f;
 	if (fabsf(who.v_pan) > 40)
-		to.pan += who.v_pan * LEAD_S;
+		to.pan += who.v_pan * lead;
 	if (fabsf(who.v_tilt) > 40)
-		to.tilt += who.v_tilt * LEAD_S;
+		to.tilt += who.v_tilt * lead;
 	dx = fabsf(to.pan - (head.busy ? head.to_pan : head.pan)) / px;
 	dy = fabsf(to.tilt - (head.busy ? head.to_tilt : head.tilt)) / px;
-	if (dx > DEAD_X * (head.busy ? 1.6f : 1) || dy > DEAD_Y * (head.busy ? 1.6f : 1)) {
+	/* Somebody close fills the picture: there is no middle to be exact about. */
+	dead_x = fmaxf(DEAD_X, 0.22f * (p[pick].x2 - p[pick].x1)) * (head.busy ? 1.6f : 1);
+	dead_y = fmaxf(DEAD_Y, 0.2f * (p[pick].y2 - p[pick].y1)) * (head.busy ? 1.6f : 1);
+	if (dx > dead_x || dy > dead_y) {
 		head_turn(to.pan, to.tilt);
 		who.still = 0;
 	} else if (!head.busy && !who.still) {
@@ -786,11 +871,14 @@ static int follow(void)
 
 static void watch(void)
 {
-	static int turn, hits;
+	static int turn, hits, usual;
 	struct person p[16];
 	int channel = turn++ & 1 ? MOVING : FIXED, n, i;
 	long long t = now_ms(), left;
 
+	/* Two looks of six are for the other way up, unless there was somebody. */
+	if (!hits)
+		flip = turn % 6 >= 4 ? !usual : usual;
 	n = look(channel, p, 16);
 	i = n > 0 ? biggest(p, n, SCORE_NEW) : -1;
 	if (i >= 0)
@@ -802,12 +890,13 @@ static void watch(void)
 
 		lens_update();
 		hits = 0;
+		usual = flip;
 		memset(&who, 0, sizeof(who));
 		who.any = now_ms();
 		who.at = channel == FIXED ? from_fixed(aim_x(&p[i]), aim_y(&p[i])) :
 			from_moving(aim_x(&p[i]), aim_y(&p[i]), at, ratio_at(lens.pos));
-		say("somebody at %.0f,%.0f (%s lens, %.2f)", who.at.pan, who.at.tilt,
-		    channel == FIXED ? "fixed" : "moving", p[i].score);
+		say("somebody at %.0f,%.0f (%s lens, %.2f%s)", who.at.pan, who.at.tilt,
+		    channel == FIXED ? "fixed" : "moving", p[i].score, flip ? ", upside down" : "");
 		set_state("follow");
 		if (channel == FIXED)
 			head_turn(who.at.pan, who.at.tilt);
@@ -854,12 +943,15 @@ int main(int argc, char **argv)
 	if (!freopen("/dev/null", "w", stdout) || net_open())
 		return 1;
 	if (test) {
-		for (int i = optind; i < argc; i++) {
+		for (int i = 2 * optind; i < 2 * argc; i++) {
 			struct person p[16];
 			long long t = now_ms();
-			int n = load_frame(argv[i]) ? -1 : net_run(p, 16);
+			int n;
 
-			dprintf(2, "%s: %d (%lld ms)\n", argv[i], n, now_ms() - t);
+			flip = i & 1;
+			n = load_frame(argv[i / 2]) ? -1 : net_run(p, 16);
+			dprintf(2, "%s%s: %d (%lld ms)\n", argv[i / 2], flip ? " turned" : "", n,
+				now_ms() - t);
 			for (int k = 0; k < n; k++)
 				dprintf(2, "  %.0f,%.0f-%.0f,%.0f %.2f\n", p[k].x1, p[k].y1,
 					p[k].x2, p[k].y2, p[k].score);
