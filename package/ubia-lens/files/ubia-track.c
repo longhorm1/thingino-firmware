@@ -11,7 +11,8 @@
  * The fixed lens sees everything all the time, so it tells where to turn the
  * head first and again when the moving lens has lost the person. The moving
  * lens then keeps the person in the middle, and the zoom at a useful size.
- * When nobody has been seen for a while the head goes home.
+ * When nobody has been seen for a minute the head goes home, also from where
+ * somebody turned it by hand.
  *
  * The camera may hang from a ceiling or stand on a table. The detector only
  * knows people the right way up, so every now and then it gets the picture
@@ -67,7 +68,8 @@
 #define WATCH_MS   220
 #define GONE_MS    700		/* then ask the fixed lens */
 #define WIDE_MS    1500		/* then zoom out */
-#define HOME_MS    10000	/* then go home */
+#define LOST_MS    10000	/* then watch out for anybody again */
+#define HOME_MS    60000	/* nobody for this long: go home */
 #define HOLD_S     20		/* leave the head alone after a turn by hand */
 
 #define OTHER_COST 220		/* that far off it must be somebody else */
@@ -613,6 +615,28 @@ static void go_home(void)
 		run(NULL, 0, argv);
 }
 
+static long long nobody;	/* since when there is nobody, or the hand let go */
+static int away = 1;		/* not at home, as far as is known here */
+
+/* Goes home from wherever the head is, when there was nobody for a while. */
+static void home_if_nobody(void)
+{
+	static float pan = -1, tilt;	/* home, once the head has got there */
+	long long t = now_ms();
+
+	if (t - nobody < HOME_MS || head_read() || head.busy)
+		return;
+	nobody = t;
+	if (away || (pan >= 0 && hypotf(head.pan - pan, head.tilt - tilt) > 5)) {
+		go_home();
+		away = 0;
+		pan = -1;
+	} else if (pan < 0) {
+		pan = head.pan;
+		tilt = head.tilt;
+	}
+}
+
 /* watch or follow, for the panel */
 static void set_state(const char *s)
 {
@@ -631,7 +655,11 @@ static int held(void)
 	time_t t = time(NULL);
 
 	/* the clock may be set after the start */
-	return !stat(hold_path, &st) && t - st.st_mtime < HOLD_S && st.st_mtime <= t + 1;
+	if (stat(hold_path, &st) || t - st.st_mtime >= HOLD_S || st.st_mtime > t + 1)
+		return 0;
+	nobody = now_ms() - (t - st.st_mtime) * 1000LL;
+	away = 1;
+	return 1;
 }
 
 /* ---- where things are ---- */
@@ -828,7 +856,7 @@ static void follow_zoom(const struct person *p, float ratio, float off, long lon
 	lens_zoom(pos);
 }
 
-/* One look and what comes of it. Returns 0 when it is time to go home. */
+/* One look and what comes of it. Returns 0 when the person is gone. */
 static int follow(void)
 {
 	struct person p[16];
@@ -893,7 +921,7 @@ static int follow(void)
 			who.guess = to;
 			who.guessed = t;
 			if (!sure)
-				return t - who.any < HOME_MS;
+				return t - who.any < LOST_MS;
 			who.any = t;
 			who.at = to;
 			who.v_pan = who.v_tilt = 0;
@@ -906,7 +934,7 @@ static int follow(void)
 		}
 		if (t - who.any > WIDE_MS && lens.to > 0)
 			lens_zoom(0);
-		return t - who.any < HOME_MS;
+		return t - who.any < LOST_MS;
 	}
 
 	if (who.seen && dt > 0.05f && dt < 1) {
@@ -983,12 +1011,14 @@ static void watch(void)
 			head_turn(who.at.pan, who.at.tilt);
 		while (!stop && !held() && follow())
 			;
-		if (!stop && !held())
-			go_home();
+		away = 1;
+		if (!held())
+			nobody = who.any;
 		set_state("watch");
 		say("watching");
 		return;
 	}
+	home_if_nobody();
 	left = WATCH_MS - (now_ms() - t);
 	if (left > 0)
 		usleep(left * 1000);
@@ -1042,6 +1072,7 @@ int main(int argc, char **argv)
 	}
 	set_state("watch");
 	say("watching");
+	nobody = now_ms();
 	while (!stop) {
 		if (held())
 			usleep(500000);
