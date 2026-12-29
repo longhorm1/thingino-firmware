@@ -1,0 +1,3 @@
+wake:
+  name: Wake
+  description: Stay silent for two minutes, so that the sleeping camera restarts.

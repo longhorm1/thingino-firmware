@@ -25,6 +25,7 @@ GLIDE=/run/ubia-lens.glide
 LOCK=/run/ubia-ptz.lock
 HOME_ZOOM=/etc/ubia-home-zoom
 TRACK=/etc/init.d/S63ubia-track
+ECO=/etc/init.d/S64ubia-eco
 HOLD=/run/ubia-track.hold
 
 # A client that turns the head while a button is held asks for a long way and
@@ -169,6 +170,8 @@ case "$1" in
 		echo "101,$p,Turn fast"
 		echo "102,$p,Follow people"
 		echo "103,$p,Do not follow people"
+		echo "104,$p,Save power"
+		echo "105,$p,Do not save power"
 		;;
 	preset)
 		case "$2" in
@@ -187,6 +190,8 @@ case "$1" in
 			101) echo fast >$SPEED ;;
 			102) $TRACK on >/dev/null 2>&1 </dev/null ;;
 			103) $TRACK off >/dev/null 2>&1 </dev/null ;;
+			104) $ECO on >/dev/null 2>&1 </dev/null ;;
+			105) $ECO off >/dev/null 2>&1 </dev/null ;;
 			*) ptz_presets "$2" ;;
 		esac
 		;;

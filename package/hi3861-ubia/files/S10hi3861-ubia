@@ -1,0 +1,25 @@
+#!/bin/sh
+# Talk to the Wi-Fi chip as early as possible, right after S09mmc.
+#
+# When the motion sensor has woken the camera, the chip wants to hear from it
+# within about ten seconds. Otherwise it restarts itself and cuts the power of
+# the SoC. init starts hi3861d-run only at the end of the boot; that one waits
+# as long as the daemon started here runs, and takes over if it ends.
+
+DAEMON=/usr/sbin/hi3861d-run
+OPTS=$(sed -n 's/^WLAN_MODULE_OPTS="\(.*\)"$/\1/p' /etc/init.d/S36wireless)
+
+case "$1" in
+	start)
+		echo "Starting the Wi-Fi chip"
+		modprobe hichannel $OPTS
+		setsid $DAEMON early </dev/null >/dev/null 2>&1 &
+		;;
+	stop) ;;
+	*)
+		echo "Usage: $0 {start|stop}"
+		exit 1
+		;;
+esac
+
+exit 0

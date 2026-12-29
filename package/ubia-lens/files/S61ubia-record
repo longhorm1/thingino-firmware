@@ -4,6 +4,9 @@
 # rmr names its files after the clock, which is wrong for up to a minute after
 # boot, and nothing in S31raptor waits for it. So [recording] stays off in
 # raptor.conf and rmr gets a copy with it on, once card and clock are there.
+#
+# After a wake-up by the motion sensor every second counts: S33ubia-wake starts
+# this early, and hi3861-ubia has the time from the Wi-Fi chip (/run/ubia-clock).
 
 PIDFILE=/run/ubia-record.pid
 CONF=/run/ubia-record.conf
@@ -12,7 +15,8 @@ CLOCK_WAIT=180	# seconds since boot, then record with whatever the clock says
 
 ready() {
 	grep -q " $CARD [^ ]* rw" /proc/mounts || return 1
-	[ -e /run/sync_success ] && return 0
+	[ -e /dev/shm/rss_ring_main ] || return 1
+	[ -e /run/sync_success ] || [ -e /run/ubia-clock ] && return 0
 	read -r up _ </proc/uptime
 	[ "${up%.*}" -ge $CLOCK_WAIT ]
 }
@@ -38,19 +42,22 @@ config() {
 }
 
 watch() {
+	pause=1
 	while :; do
 		if ready && ! pidof rmr >/dev/null; then
 			config
 			# Late for the ring means a second of video is gone.
 			nice -n -10 rmr -f -c $CONF </dev/null >/dev/null 2>&1 &
 			logger -t ubia-record "recording to $CARD"
+			pause=10
 		fi
-		sleep 10
+		sleep $pause
 	done
 }
 
 case "$1" in
 	start)
+		[ -s $PIDFILE ] && kill -0 "$(cat $PIDFILE)" 2>/dev/null && exit 0
 		echo "Recording to the card"
 		watch </dev/null >/dev/null 2>&1 &
 		echo $! >$PIDFILE

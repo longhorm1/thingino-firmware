@@ -1,0 +1,5 @@
+#!/bin/sh
+# After sleep (see S64ubia-eco) record at once, not at the end of the boot.
+
+[ "$1" = start ] && [ -e /etc/ubia-eco.slept ] && exec /etc/init.d/S61ubia-record start
+exit 0

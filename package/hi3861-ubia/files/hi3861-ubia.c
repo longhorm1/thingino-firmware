@@ -25,9 +25,24 @@
  * cycle. The marker file keeps a dead chip from causing a reboot loop.
  *
  * Left out on purpose:
- *  - the cloud: the device ID field is sent as zeros, and so is no ALIVE
- *    request (type 7). With one sent, the camera restarted about 315 s later.
- *  - sleep and firmware update messages: never send those from here.
+ *  - the cloud: the device ID is a made-up one, and the chip only gets to know
+ *    a server (ALIVE request, type 7) right before it sleeps, see below. From
+ *    then until its next reset the chip keeps all packets from that address
+ *    for itself, also after a wake-up: the server cannot open a connection to
+ *    the camera, everybody else can. So it needs an address of its own.
+ *  - firmware update messages: never send those from here.
+ *
+ * SIGUSR1 puts the camera to sleep: the MCU cuts the power of the SoC, the
+ * chip stays up and watches the motion sensor (PIR). Motion switches the SoC
+ * on again, which is a normal boot; the status file then says WOKE=1 and why.
+ * The daemon has to talk to the chip within about 10 s then (S10hi3861-ubia),
+ * or it restarts itself and the camera once more.
+ * The caller has to stop writing to the card and unmount it first.
+ *
+ * Asleep, the chip wants a server. It connects to TCP port 443 of the address
+ * in /etc/ubia-eco.conf (SERVER=a.b.c.d), sends "uid=<ID>" and then once a
+ * minute "iotalive=<ID>[bb+rr]", battery and RSSI in hex. Any answer will do.
+ * Without one it restarts itself and the camera.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -39,6 +54,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -56,19 +72,39 @@
 #define MSG_CONNECT_RSP  0x04
 #define MSG_STATUS_REQ   0x05
 #define MSG_STATUS_RSP   0x06
+#define MSG_ALIVE_REQ    0x07
 #define MSG_ADC          0x0c	/* once a second: RSSI, battery ADC, power */
+#define MSG_MOTION       0x11	/* the motion sensor, while awake */
+#define MSG_TIME         0x14
 #define MSG_KEY_WRONG    0x19
 #define MSG_REBOOT_REQ   0x1b
+#define MSG_SENSOR_HOURS 0x1f
 #define MSG_DHCP         0x2a
 
+/* what MODE_REQ asks for */
+#define MODE_SLEEP       2
+#define MODE_MOTION      4	/* plus the sensitivity, 0 (off) to 3 */
+#define MODE_AWAKE       10
+
 #define LEN_MODE_REQ     0x28
+#define LEN_ALIVE_REQ    0x1c
+#define LEN_SENSOR_HOURS 0x58
 #define LEN_CONNECT_REQ  0xa0
 #define LEN_STATUS_REQ   0xa4
 
+#define DEVICE_ID        "HOMEASSISTANT0000000"	/* 20 characters */
 #define FIELD_LEN        64	/* SSID and passphrase fields */
 
 #define MCU_HEAD         0x7b
 #define MCU_ASK_ALIVE    0xe3
+#define MCU_SLEEP        0x9a
+#define MCU_SENSOR_POWER 0x94	/* of the motion sensor; stays as it is until a power cut */
+
+#define MOTION_LEVEL     3
+#define LOGIN_S          8	/* for the chip to find the server */
+#define SLEEP_RETRY_S    4	/* like the stock application */
+#define SLEEP_TRIES      8
+#define CLOCK_OK         1767225600	/* 2026: earlier than that is not set */
 
 #define STATUS_RETRY_S   3
 #define CONNECT_RETRY_S  30
@@ -80,7 +116,10 @@ static const char *status_path = "/tmp/hi3861_status";
 static const char *mcu_path = "/dev/ttyS2";
 static const char *marker_path = "/etc/hi3861-ubia.cycled";
 
-static volatile sig_atomic_t stop;
+static const char *clock_path = "/run/ubia-clock";
+static const char *eco_path = "/etc/ubia-eco.conf";
+
+static volatile sig_atomic_t stop, want_sleep;
 
 enum phase { PH_PROBE, PH_CONNECT, PH_WAIT, PH_UP };
 
@@ -93,12 +132,22 @@ static struct {
 	uint8_t mac[6], ip[4], mask[4], gw[4], dns[4], dns2[4];
 	unsigned mcu_asked;
 	int answered;
+	int woke, reason;	/* out of sleep, and what for (1, 8: motion) */
+	int warm;		/* just taken over from the sleeping chip */
+	int level;		/* sensitivity of the motion sensor */
+	int32_t chip_time;
+	unsigned motions;
+	long motion_at;		/* seconds since boot */
+	int sleep_failed;
+	uint8_t seen[32];	/* message types without a use here, logged once */
 } st;
 
 static void on_signal(int sig)
 {
-	(void)sig;
-	stop = 1;
+	if (sig == SIGUSR1)
+		want_sleep = 1;
+	else
+		stop = 1;
 }
 
 static long now_s(void)
@@ -137,13 +186,55 @@ static size_t build_status_req(uint8_t *m)
 	return LEN_STATUS_REQ;
 }
 
-static size_t build_mode_req(uint8_t *m)
+static size_t build_mode_req(uint8_t *m, uint8_t mode)
 {
 	memset(m, 0, LEN_MODE_REQ);
 	m[0] = MSG_MODE_REQ;
 	m[1] = LEN_MODE_REQ;
-	m[4] = 10;
+	m[4] = mode;
 	return LEN_MODE_REQ;
+}
+
+/* Asleep the chip still has to know who it reports to. */
+static size_t build_sleep_req(uint8_t *m, const uint8_t *server)
+{
+	build_mode_req(m, MODE_SLEEP);
+	memcpy(m + 0x14, server, 4);
+	return LEN_MODE_REQ;
+}
+
+/*
+ * When the motion sensor may wake the camera: four entries of 20 bytes, of
+ * which the first says every day from 0 to 24 h. Without it the chip never does.
+ */
+static size_t build_sensor_hours(uint8_t *m)
+{
+	uint8_t *e = m + 8;
+	int i;
+
+	memset(m, 0, LEN_SENSOR_HOURS);
+	m[0] = MSG_SENSOR_HOURS;
+	m[1] = LEN_SENSOR_HOURS;
+	for (i = 0; i < 4; i++)
+		e[20 * i] = i;
+	e[1] = 0x7f;			/* the days of the week */
+	e[2] = 1;			/* valid */
+	e[3] = 1;			/* on */
+	e[6] = 24;			/* until; from is e[4] */
+	return LEN_SENSOR_HOURS;
+}
+
+static size_t build_alive_req(uint8_t *m, const uint8_t *server)
+{
+	int i;
+
+	memset(m, 0, LEN_ALIVE_REQ);
+	m[0] = MSG_ALIVE_REQ;
+	m[1] = LEN_ALIVE_REQ;
+	for (i = 4; i < 0x14; i += 4)	/* room for four of them */
+		memcpy(m + i, server, 4);
+	m[0x16] = 60;			/* seconds between two reports */
+	return LEN_ALIVE_REQ;
 }
 
 static size_t build_connect_req(uint8_t *m, const char *ssid, const char *key)
@@ -159,7 +250,7 @@ static size_t build_connect_req(uint8_t *m, const char *ssid, const char *key)
 	memcpy(m + 0x44, key, kl);
 	put16(m + 0x84, sl);
 	put16(m + 0x86, kl);
-	/* 0x88..0x9b: cloud device ID, left zero */
+	memcpy(m + 0x88, DEVICE_ID, 20);
 	m[0x9c] = 2;			/* WPA/WPA2 */
 	m[0x9d] = 2;			/* country */
 	return LEN_CONNECT_REQ;
@@ -206,6 +297,29 @@ static int load_conf(const char *path, char *ssid, char *key)
 	}
 	fclose(f);
 	return ssid[0] && key[0] ? 0 : -1;
+}
+
+/* SERVER=a.b.c.d */
+static int load_server(const char *path, uint8_t *server)
+{
+	unsigned a[4];
+	char line[128], *v, rest;
+	int i, ok = -1;
+	FILE *f = fopen(path, "r");
+
+	if (!f)
+		return -1;
+	while (ok && fgets(line, sizeof(line), f)) {
+		if (!(v = conf_value(line, "SERVER")) ||
+		    sscanf(v, "%u.%u.%u.%u%c", a, a + 1, a + 2, a + 3, &rest) != 4 ||
+		    (a[0] | a[1] | a[2] | a[3]) > 255 || !a[0])
+			continue;
+		for (i = 0; i < 4; i++)
+			server[i] = a[i];
+		ok = 0;
+	}
+	fclose(f);
+	return ok;
 }
 
 /* ---- battery ---- */
@@ -261,6 +375,10 @@ static void write_status(void)
 	fprintf(f, "BATTERY_ADC=%u\nMCU_ASKED=%u\n", st.adc, st.mcu_asked);
 	if (st.adc && st.power >= 0)
 		fprintf(f, "BATTERY=%d\nPOWER=%d\n", battery_percent(st.adc), st.power);
+	fprintf(f, "WOKE=%d\nWAKE_REASON=%d\nMOTIONS=%u\nMOTION_AT=%ld\n",
+		st.woke, st.reason, st.motions, st.motion_at);
+	if (st.sleep_failed)
+		fprintf(f, "SLEEP_FAILED=1\n");
 	if (fclose(f) || rename(tmp, status_path))
 		unlink(tmp);
 }
@@ -272,6 +390,45 @@ static void link_lost(void)
 	st.have_ip = 0;
 	memset(st.ip, 0, sizeof(st.ip));
 	st.phase = PH_CONNECT;
+}
+
+/*
+ * The clock of the SoC starts anew with every wake-up, the chip's goes on.
+ * Whoever waits for the right time need not wait for the network then.
+ */
+static void clock_from_chip(int32_t t)
+{
+#ifndef UBIA_TEST
+	struct timeval tv = { .tv_sec = t };
+	FILE *f;
+
+	if (t < CLOCK_OK || time(NULL) > t)
+		return;
+	if (settimeofday(&tv, NULL) == 0 && (f = fopen(clock_path, "w")))
+		fclose(f);
+#else
+	(void)t;
+#endif
+}
+
+/*
+ * Asleep, the chip stays in the network, and its first answer has the
+ * addresses. It does not react to a CONNECT request then. Netmask and name
+ * servers mostly follow in a DHCP message.
+ */
+static void still_connected(const uint8_t *m)
+{
+	if (!get32(m + 0x0c))
+		return;
+	memcpy(st.mac, m + 0x06, 6);
+	memcpy(st.ip, m + 0x0c, 4);
+	memcpy(st.gw, m + 0x1c, 4);
+	memcpy(st.dns, st.gw, 4);
+	memset(st.mask, 0xff, 3);
+	st.rssi = get32(m + 0x10);
+	st.have_mac = st.have_ip = 1;
+	st.warm = 1;
+	st.phase = PH_UP;
 }
 
 /* Returns 1 when the status file has to be rewritten. */
@@ -287,8 +444,27 @@ static int handle_chip(const uint8_t *m, size_t len)
 	case MSG_STATUS_RSP:
 		if (st.phase != PH_PROBE)
 			return 0;
-		printf("chip answered\n");
 		st.phase = PH_CONNECT;
+		if (len < 0x23) {
+			printf("chip answered\n");
+			return 1;
+		}
+		/* A repeated answer later on is no second wake-up. */
+		st.level = m[0x22];
+		if (!st.chip_time) {
+			st.woke = m[4];
+			st.reason = m[5];
+			st.chip_time = get32(m + 0x18);
+			/*
+			 * Not only if st.woke: without an answer from the
+			 * server it wakes the camera with woke 0, reason 3.
+			 * After a reset it has neither time nor addresses.
+			 */
+			clock_from_chip(st.chip_time);
+			still_connected(m);
+		}
+		printf("chip answered: woke %u, reason %u, motion level %u, clock %d\n",
+		       m[4], m[5], m[0x22], (int)get32(m + 0x18));
 		return 1;
 	case MSG_CONNECT_RSP:
 		if (len < 0x16)
@@ -319,6 +495,11 @@ static int handle_chip(const uint8_t *m, size_t len)
 			return 1;
 		}
 		return 0;
+	case MSG_MOTION:
+		st.motions++;
+		st.motion_at = now_s();
+		printf("motion\n");
+		return 1;
 	case MSG_KEY_WRONG:
 		printf("the chip reports a wrong passphrase\n");
 		link_lost();
@@ -330,7 +511,17 @@ static int handle_chip(const uint8_t *m, size_t len)
 		link_lost();
 		st.phase = PH_WAIT;
 		return 1;
+	case MSG_TIME:
+		if (len >= 8 && st.chip_time != get32(m + 4)) {
+			st.chip_time = get32(m + 4);
+			printf("the chip's clock: %d\n", (int)st.chip_time);
+		}
+		return 0;
 	default:
+		if (!(st.seen[m[0] / 8] & 1 << m[0] % 8)) {
+			st.seen[m[0] / 8] |= 1 << m[0] % 8;
+			printf("message %02x, %u bytes\n", m[0], (unsigned)len);
+		}
 		return 0;
 	}
 	if (st.have_mac && st.have_ip) {
@@ -409,7 +600,15 @@ static int mcu_feed(uint8_t c)
 	n = 0;
 	for (i = 0; i < len; i++)
 		x ^= buf[i];
-	return x == 0xff ? buf[2] : -1;
+	if (x != 0xff)
+		return -1;
+	if (buf[2] != MCU_ASK_ALIVE) {	/* that one comes twice a minute */
+		printf("mcu:");
+		for (i = 2; i < len - 1; i++)
+			printf(" %02x", buf[i]);
+		printf("\n");
+	}
+	return buf[2];
 }
 
 static int mcu_open(void)
@@ -485,8 +684,10 @@ static int nl_send(int fd, const uint8_t *msg, size_t len)
 int main(int argc, char **argv)
 {
 	static uint8_t rx[4096];
-	uint8_t msg[256];
+	uint8_t msg[256], server[4] = { 0 };
 	char ssid[FIELD_LEN + 1], key[FIELD_LEN + 1];
+	int asleep_tries = 0;
+	long sleep_at = 0;
 	long started, last_rx, last_tx = -1000, last_file = 0, a2_at;
 	int nl = -1, mcu, opt, no_conf_logged = 0, do_reboot = 0, gave_up = 0;
 
@@ -508,10 +709,12 @@ int main(int argc, char **argv)
 	umask(022);
 	signal(SIGTERM, on_signal);
 	signal(SIGINT, on_signal);
+	signal(SIGUSR1, on_signal);
 
 	/* The MCU comes first: without it the power goes, Wi-Fi or not. */
 	mcu = mcu_open();
 	mcu_send(mcu, 0xee, (const uint8_t[]){ 0x01 }, 1);
+	mcu_send(mcu, MCU_SENSOR_POWER, (const uint8_t[]){ 0x01 }, 1);
 	st.power = -1;
 	started = last_rx = now_s();
 	a2_at = started + 3;
@@ -552,6 +755,46 @@ int main(int argc, char **argv)
 		}
 
 		t = now_s();
+		if (want_sleep && !asleep_tries) {
+			want_sleep = 0;
+			st.sleep_failed = 0;
+			if (nl < 0 || mcu < 0 || st.phase != PH_UP) {
+				printf("cannot sleep: no chip, MCU or network\n");
+				st.sleep_failed = 1;
+				dirty = 1;
+			} else if (load_server(eco_path, server)) {
+				printf("cannot sleep: no SERVER in %s\n", eco_path);
+				st.sleep_failed = 1;
+				dirty = 1;
+			} else {
+				mcu_send(mcu, MCU_SENSOR_POWER, (const uint8_t[]){ 0x01 }, 1);
+				nl_send(nl, msg, build_sensor_hours(msg));
+				nl_send(nl, msg, build_alive_req(msg, server));
+				asleep_tries = SLEEP_TRIES;
+				sleep_at = t + LOGIN_S;
+			}
+		}
+		if (asleep_tries && t >= sleep_at) {
+			if (--asleep_tries) {
+				if (asleep_tries == SLEEP_TRIES - 1) {
+					printf("going to sleep\n");
+					nl_send(nl, msg, build_mode_req(msg,
+							MODE_MOTION + MOTION_LEVEL));
+					sleep(1);
+				}
+				mcu_send(mcu, MCU_SLEEP, NULL, 0);
+				nl_send(nl, msg, build_sleep_req(msg, server));
+				sleep_at = t + SLEEP_RETRY_S;
+			} else {
+				/* The chip has taken the network over; start afresh. */
+				printf("still awake, restarting\n");
+				st.sleep_failed = 1;
+				write_status();
+				mcu_power_cycle();
+			}
+		}
+		if (asleep_tries)
+			continue;	/* the chip stops talking before the power goes */
 		if (a2_at && t >= a2_at) {
 			mcu_send(mcu, 0xa2, (const uint8_t[]){ 0x00, 0x01 }, 2);
 			a2_at = 0;
@@ -578,6 +821,18 @@ int main(int argc, char **argv)
 		}
 		if (st.phase == PH_WAIT && t - last_tx >= CONNECT_RETRY_S)
 			st.phase = PH_CONNECT;
+		/* A power cut makes the chip forget to watch for motion. */
+		if (nl >= 0 && st.phase == PH_UP && st.level != MOTION_LEVEL) {
+			nl_send(nl, msg, build_sensor_hours(msg));
+			nl_send(nl, msg, build_mode_req(msg, MODE_MOTION + MOTION_LEVEL));
+			st.level = MOTION_LEVEL;
+		}
+		if (nl >= 0 && st.warm) {
+			st.warm = 0;
+			printf("still connected\n");
+			nl_send(nl, msg, build_mode_req(msg, MODE_AWAKE));
+			nl_send(nl, msg, build_sensor_hours(msg));
+		}
 		if (nl >= 0 && st.phase == PH_CONNECT && t - last_tx >= 1) {
 			if (load_conf(conf_path, ssid, key) < 0) {
 				if (!no_conf_logged++)
@@ -585,7 +840,7 @@ int main(int argc, char **argv)
 				last_tx = t + 4;	/* look again in 5 s */
 			} else {
 				no_conf_logged = 0;
-				nl_send(nl, msg, build_mode_req(msg));
+				nl_send(nl, msg, build_mode_req(msg, MODE_AWAKE));
 				sleep(1);
 				nl_send(nl, msg, build_connect_req(msg, ssid, key));
 				memset(msg, 0, sizeof(msg));

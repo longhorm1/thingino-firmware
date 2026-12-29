@@ -1,7 +1,8 @@
 #!/bin/sh
-# Report battery level, external power, the memory card, the speed of turning
-# and whether people are being followed to Home Assistant (a local webhook): at
-# once when one of the last four changes, otherwise once a minute.
+# Report battery level, external power, the memory card, the speed of turning,
+# whether people are being followed and power saving to Home Assistant (a local
+# webhook): at once when one of them but the first changes, otherwise once a
+# minute. "sleep" is the last report before the camera goes to sleep.
 # /etc/ubia-battery.conf holds URL=http://home-assistant:8123/api/webhook/<id>
 
 CONF=/etc/ubia-battery.conf
@@ -26,32 +27,44 @@ card() {
 # used and total kilobytes
 space() { [ "$card" = ok ] && df -k $CARD | awk 'END { print "&card_used=" $3 "&card_total=" $2 }'; }
 
+send() {
+	curl -s -f -m 8 -o /dev/null -d "battery=$battery&power=$power&adc=$(value BATTERY_ADC)&speed=$speed&track=$track&eco=$eco&card=$card$(space)" "$URL"
+}
+
+look() {
+	battery=$(value BATTERY) power=$(value POWER)
+	card=$(card) speed=$(cat /etc/ubia-ptz-speed 2>/dev/null)
+	speed=${speed:-medium}
+	track=$(cat /run/ubia-track.state 2>/dev/null)
+	track=${track:-off}
+	eco=$(cat /run/ubia-eco.state 2>/dev/null)
+	eco=${eco:-off}
+}
+
 report() {
 	last= next=0 seen=
 	while sleep 2; do
 		read -r up _ </proc/uptime
 		up=${up%.*}
-		battery=$(value BATTERY) power=$(value POWER)
+		look
 		[ -n "$battery" ] && [ -n "$power" ] || continue
-		card=$(card) speed=$(cat /etc/ubia-ptz-speed 2>/dev/null)
-		speed=${speed:-medium}
-		track=$(cat /run/ubia-track.state 2>/dev/null)
-		track=${track:-off}
 		# It takes a moment to mount a new card.
 		[ "$card" = "$seen" ] || { seen=$card; continue; }
-		[ "$power$card$speed$track" = "$last" ] && [ "$up" -lt $next ] && continue
-		if curl -s -f -m 8 -o /dev/null -d "battery=$battery&power=$power&adc=$(value BATTERY_ADC)&speed=$speed&track=$track&card=$card$(space)" "$URL"; then
-			last=$power$card$speed$track next=$((up + 60))
+		[ "$power$card$speed$track$eco" = "$last" ] && [ "$up" -lt $next ] && continue
+		last=$power$card$speed$track$eco
+		if send; then
+			next=$((up + 60))
 		else
-			next=$((up + 15)) last=$power$card$speed$track	# try again soon
+			next=$((up + 15))	# try again soon
 		fi
 	done
 }
 
+URL=
+[ -r $CONF ] && . $CONF
+
 case "$1" in
 	start)
-		URL=
-		[ -r $CONF ] && . $CONF
 		[ -n "$URL" ] || exit 0
 		report </dev/null >/dev/null 2>&1 &
 		echo $! >$PIDFILE
@@ -61,5 +74,12 @@ case "$1" in
 		rm -f $PIDFILE
 		;;
 	restart) "$0" stop; "$0" start ;;
-	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+	sleep)
+		"$0" stop
+		[ -n "$URL" ] || exit 0
+		look
+		eco=sleep
+		send
+		;;
+	*) echo "Usage: $0 {start|stop|restart|sleep}"; exit 1 ;;
 esac

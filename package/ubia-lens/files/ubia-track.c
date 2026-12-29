@@ -21,6 +21,9 @@
  * It runs apart from the video daemon, so nothing here can stop the picture.
  *
  *   ubia-track [-n] [-v] [-l LIBDIR]     follow (-n: only say what it sees)
+ *   ubia-track -w                        touch nothing, only note in
+ *                                        /run/ubia-track.seen when (in seconds
+ *                                        since boot) somebody was there last
  *   ubia-track -t FILE...                look at raw NV12 frames, 640x360
  */
 #define _GNU_SOURCE
@@ -101,7 +104,9 @@ static const char *frame_path = "/run/ubia-track.yuv";
 static const char *state_path = "/run/ubia-track.state";
 static const char *hold_path = "/run/ubia-track.hold";
 
-static int verbose, dry;
+static const char *seen_path = "/run/ubia-track.seen";
+
+static int verbose, dry, only_watch;
 static volatile sig_atomic_t stop;
 
 static long long now_ms(void)
@@ -638,6 +643,26 @@ static void home_if_nobody(void)
 }
 
 /* watch or follow, for the panel */
+/* For ubia-eco, which lets the camera sleep when nobody is there. */
+static void note_seen(void)
+{
+	static long long last;
+	long long t = now_ms();
+	char tmp[64];
+	FILE *f;
+
+	if (last && t - last < 2000)
+		return;
+	last = t;
+	snprintf(tmp, sizeof(tmp), "%s.new", seen_path);
+	f = fopen(tmp, "w");
+	if (!f)
+		return;
+	fprintf(f, "%lld\n", t / 1000);
+	if (!fclose(f))
+		rename(tmp, seen_path);
+}
+
 static void set_state(const char *s)
 {
 	FILE *f = fopen(state_path, "w");
@@ -923,6 +948,7 @@ static int follow(void)
 			if (!sure)
 				return t - who.any < LOST_MS;
 			who.any = t;
+			note_seen();
 			who.at = to;
 			who.v_pan = who.v_tilt = 0;
 			if (lens.to > 0)
@@ -948,6 +974,7 @@ static int follow(void)
 	who.at = a[pick];
 	who.size = (p[pick].y2 - p[pick].y1) / ratio;
 	who.seen = who.any = t0;
+	note_seen();
 
 	/* Lead somebody who walks, but not the noise of somebody who stands. */
 	to = who.at;
@@ -994,6 +1021,16 @@ static void watch(void)
 		hits += 2;
 	else if (hits > 0)
 		hits--;
+	if (i >= 0 && hits >= 2 * SEEN_FIRST - 1)
+		note_seen();
+	if (only_watch) {
+		if (i >= 0)
+			usual = flip;
+		left = 2 * WATCH_MS - (now_ms() - t);
+		if (left > 0)
+			usleep(left * 1000);
+		return;
+	}
 	if (i >= 0 && hits >= 2 * SEEN_FIRST - 1 && !head_read()) {
 		struct aim at = { head.pan, head.tilt };
 
@@ -1028,10 +1065,11 @@ int main(int argc, char **argv)
 {
 	int c, test = 0;
 
-	while ((c = getopt(argc, argv, "nvtl:")) != -1) {
+	while ((c = getopt(argc, argv, "nvtwl:")) != -1) {
 		switch (c) {
 		case 'n': dry = 1; break;
 		case 'v': verbose++; break;
+		case 'w': only_watch = dry = 1; break;
 		case 't': test = 1; break;
 		case 'l': lib_dir = optarg; break;
 		default: return 2;
@@ -1070,8 +1108,9 @@ int main(int argc, char **argv)
 		net->exit(net);
 		return 0;
 	}
-	set_state("watch");
-	say("watching");
+	if (!only_watch)
+		set_state("watch");
+	say(only_watch ? "looking out for people" : "watching");
 	nobody = now_ms();
 	while (!stop) {
 		if (held())
@@ -1079,7 +1118,8 @@ int main(int argc, char **argv)
 		else
 			watch();
 	}
-	unlink(state_path);
+	if (!only_watch)
+		unlink(state_path);
 	net->exit(net);
 	return 0;
 }

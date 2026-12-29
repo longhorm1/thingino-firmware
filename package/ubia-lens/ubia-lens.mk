@@ -16,6 +16,8 @@ define UBIA_LENS_BUILD_CMDS
 	# -rdynamic: the detector library is to find the open and ioctl in here
 	$(TARGET_CC) $(TARGET_CFLAGS) -U_FORTIFY_SOURCE -std=gnu99 -Wall -Wextra -rdynamic \
 		$(TARGET_LDFLAGS) -o $(@D)/ubia-track $(@D)/ubia-track.c -ldl -lm
+	$(TARGET_CC) $(TARGET_CFLAGS) -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra \
+		$(TARGET_LDFLAGS) -o $(@D)/ubia-head $(@D)/ubia-head.c -lpthread
 endef
 
 define UBIA_LENS_INSTALL_TARGET_CMDS
@@ -25,15 +27,18 @@ define UBIA_LENS_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/ubia-quality $(TARGET_DIR)/usr/sbin/ubia-quality
 	$(INSTALL) -D -m 0755 $(@D)/ubia-recordings $(TARGET_DIR)/usr/sbin/ubia-recordings
 	$(INSTALL) -D -m 0755 $(@D)/ubia-track $(TARGET_DIR)/usr/sbin/ubia-track
+	$(INSTALL) -D -m 0755 $(@D)/ubia-head $(TARGET_DIR)/usr/sbin/ubia-head
 	$(INSTALL) -D -m 0755 $(@D)/recordings.cgi $(TARGET_DIR)/var/www/x/recordings.cgi
 	$(INSTALL) -D -m 0644 $(@D)/nagrania.html $(TARGET_DIR)/var/www/nagrania.html
 	$(INSTALL) -D -m 0755 $(@D)/S30ubia-light $(TARGET_DIR)/etc/init.d/S30ubia-light
 	$(INSTALL) -D -m 0755 $(@D)/S32ubia-csi $(TARGET_DIR)/etc/init.d/S32ubia-csi
+	$(INSTALL) -D -m 0755 $(@D)/S33ubia-wake $(TARGET_DIR)/etc/init.d/S33ubia-wake
 	$(INSTALL) -D -m 0755 $(@D)/S35ubia-lens $(TARGET_DIR)/etc/init.d/S35ubia-lens
 	$(INSTALL) -D -m 0755 $(@D)/S60ubia-focus $(TARGET_DIR)/etc/init.d/S60ubia-focus
 	$(INSTALL) -D -m 0755 $(@D)/S61ubia-record $(TARGET_DIR)/etc/init.d/S61ubia-record
 	$(INSTALL) -D -m 0755 $(@D)/S62ubia-battery $(TARGET_DIR)/etc/init.d/S62ubia-battery
 	$(INSTALL) -D -m 0755 $(@D)/S63ubia-track $(TARGET_DIR)/etc/init.d/S63ubia-track
+	$(INSTALL) -D -m 0755 $(@D)/S64ubia-eco $(TARGET_DIR)/etc/init.d/S64ubia-eco
 endef
 
 # thingino-onvif installs onvif.json with its own ranges and commands.
@@ -74,5 +79,15 @@ define UBIA_LENS_RAPTOR_RESTART
 	fi
 endef
 UBIA_LENS_TARGET_FINALIZE_HOOKS += UBIA_LENS_RAPTOR_RESTART
+
+# After sleep and reboot the head need not look for its stops again.
+define UBIA_LENS_KEEP_POSITION
+	f=$(TARGET_DIR)/etc/init.d/S59motor; \
+	if [ -f $$f ] && ! grep -q ubia-head $$f; then \
+		awk -f $(UBIA_LENS_PKGDIR)/files/motor-keep-position.awk $$f > $(BUILD_DIR)/S59motor.ubia && \
+		$(INSTALL) -m 0755 $(BUILD_DIR)/S59motor.ubia $$f; \
+	fi
+endef
+UBIA_LENS_TARGET_FINALIZE_HOOKS += UBIA_LENS_KEEP_POSITION
 
 $(eval $(generic-package))

@@ -1,0 +1,25 @@
+--- a/src/motor-daemon.c
++++ b/src/motor-daemon.c
+@@ -61,6 +61,8 @@
+ 
+ static bool debug_mode = false;
+ static bool limits_seeded = false;
++/* Left by whoever gave the driver the position before the daemon started. */
++#define POSITION_KNOWN_FILE "/run/motor-position-known"
+ 
+ // Moved here from below so parse_modern_layout can apply config-time inversion.
+ enum motor_inversion {
+@@ -799,7 +801,13 @@
+   if (!g_cfg.hw.limitless)
+     return;
+   if (g_cfg.pan.max_steps <= 0 || g_cfg.tilt.max_steps <= 0)
++    return;
++  /* The driver knows the limits and where the head stands. Seeding would
++   * replace that with the home position and drive the head to the middle. */
++  if (access(POSITION_KNOWN_FILE, F_OK) == 0) {
++    limits_seeded = true;
+     return;
++  }
+ 
+   struct motor_reset_data data = {
+       .x_max_steps = (unsigned int)g_cfg.pan.max_steps,

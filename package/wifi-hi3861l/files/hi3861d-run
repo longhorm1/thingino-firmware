@@ -13,6 +13,8 @@ fi
 
 # UBIA cameras: their chip firmware does not understand hi3861d's messages.
 if [ -x /usr/sbin/hi3861-ubia ]; then
+	# S10hi3861-ubia has started it already.
+	while pidof hi3861-ubia >/dev/null; do sleep 2; done
 	/usr/sbin/hi3861-ubia -c "$CONF" 2>&1 | logger -t hi3861-ubia
 	sleep 5
 	exit 0
