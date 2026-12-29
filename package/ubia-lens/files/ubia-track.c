@@ -74,6 +74,10 @@
 #define OTHER_MS   1500		/* who gets followed after this long */
 #define ZOOM_LOOKS 5		/* in a row that find the person too small */
 
+#define STILL_MS   3000		/* somebody who sits: look for one who walks */
+#define GLANCE_MS  900
+#define PLACE_MS   10000	/* how long to remember where somebody was */
+
 #define DEAD_X     60		/* pixels off the middle that do not matter */
 #define DEAD_Y     50
 #define TURN_S     0.35f	/* how long a turn should take */
@@ -82,9 +86,9 @@
 #define LEAD_S     0.25f
 #define FRAME_AGE  120		/* ms, of a frame that just came; measured */
 #define PACE_S     0.45f	/* how slowly the pace of a person is learnt */
-#define SIZE_GOOD  0.50f	/* height of a person in the picture */
-#define SIZE_SMALL 0.36f
-#define SIZE_BIG   0.70f
+#define SIZE_GOOD  0.65f	/* height of a person in the picture */
+#define SIZE_SMALL 0.50f
+#define SIZE_BIG   0.85f
 #define ZOOM_TOP   450
 #define ZOOM_IN_MS 1200		/* between two zooms */
 #define ZOOM_OUT_MS 500
@@ -707,6 +711,8 @@ static struct {
 	int small;		/* looks */
 	struct aim guess;	/* of the fixed lens; counts when it says so twice */
 	long long guessed;
+	long long glanced, only;	/* until then nobody else will do */
+	int walks;		/* glances in a row that saw another one walk */
 } who;
 
 static int look(int channel, struct person *p, int max)
@@ -725,6 +731,78 @@ static int look(int channel, struct person *p, int max)
 			say("  %s: %.0f,%.0f-%.0f,%.0f %.2f", channel == FIXED ? "fixed" : "moving",
 			    p[i].x1, p[i].y1, p[i].x2, p[i].y2, p[i].score);
 	return n;
+}
+
+/* Where the fixed lens saw people, to tell who walks from who sits. */
+static struct {
+	float x, y;
+	long long t;
+} place[64];
+static unsigned places;
+
+static int sits(const struct person *p, long long t)
+{
+	float x = aim_x(p), y = aim_y(p), near = fmaxf(12, 0.15f * (p->y2 - p->y1));
+
+	for (unsigned i = 0; i < 64 && i < places; i++)
+		if (t - place[i].t > 700 && t - place[i].t < PLACE_MS &&
+		    hypotf(place[i].x - x, place[i].y - y) < near)
+			return 1;
+	return 0;
+}
+
+/* The fixed lens: whom to follow, somebody who walks before who sits. */
+static int look_wide(struct person *p, int max, int *walks, int other)
+{
+	int n = look(FIXED, p, max), best = -1;
+	long long t = now_ms();
+	float top = 0;
+
+	*walks = 0;
+	for (int i = 0; i < n; i++) {
+		float size = (p[i].x2 - p[i].x1) * (p[i].y2 - p[i].y1);
+		struct aim a = from_fixed(aim_x(&p[i]), aim_y(&p[i]));
+		int w = !sits(&p[i], t);
+
+		if (p[i].score < SCORE_KEEP ||
+		    (other && hypotf(a.pan - who.at.pan, a.tilt - who.at.tilt) < 250))
+			continue;
+		if (w)
+			size *= 20;
+		if (size > top) {
+			top = size;
+			best = i;
+			*walks = w;
+		}
+	}
+	for (int i = 0; i < n; i++, places++) {
+		place[places % 64].x = aim_x(&p[i]);
+		place[places % 64].y = aim_y(&p[i]);
+		place[places % 64].t = t;
+	}
+	return best;
+}
+
+/* While the one in view sits: has somebody else come who walks? */
+static void glance(void)
+{
+	struct person p[16];
+	int walks, f = look_wide(p, 16, &walks, 1);
+
+	who.glanced = now_ms();
+	who.walks = f >= 0 && walks && p[f].score >= SCORE_NEW ? who.walks + 1 : 0;
+	if (who.walks < 2)
+		return;
+	who.at = from_fixed(aim_x(&p[f]), aim_y(&p[f]));
+	who.v_pan = who.v_tilt = who.size = 0;
+	who.seen = who.still = 0;
+	who.walks = who.small = 0;
+	who.any = who.glanced;
+	who.only = who.glanced + 2500;
+	say("somebody else walks at %.0f,%.0f", who.at.pan, who.at.tilt);
+	if (lens.to > 0)
+		lens_zoom(0);
+	head_turn(who.at.pan, who.at.tilt);
 }
 
 static void follow_zoom(const struct person *p, float ratio, float off, long long t)
@@ -788,6 +866,8 @@ static int follow(void)
 			d += 150 * fabsf(logf(h / who.size));
 		if (who.size > 0 && d > OTHER_COST && t0 - who.seen < OTHER_MS)
 			continue;
+		if (t0 < who.only && d > OTHER_COST)
+			continue;
 		if (d < best) {
 			best = d;
 			pick = i;
@@ -799,12 +879,11 @@ static int follow(void)
 			    p[i].y2, p[i].score);
 
 	if (pick < 0) {
-		int f;
+		int f, walks;
 
 		if (t - who.seen < GONE_MS && who.seen)
 			return 1;
-		n = look(FIXED, p, 16);
-		f = n > 0 ? biggest(p, n, SCORE_KEEP) : -1;
+		f = look_wide(p, 16, &walks, 0);
 		t = now_ms();
 		if (f >= 0) {
 			to = from_fixed(aim_x(&p[f]), aim_y(&p[f]));
@@ -866,6 +945,8 @@ static int follow(void)
 		lens.blurred = 0;
 		lens_ask("refocus");
 	}
+	if (who.still && t - who.still > STILL_MS && t - who.glanced > GLANCE_MS)
+		glance();
 	return 1;
 }
 
