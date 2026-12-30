@@ -466,5 +466,16 @@ define INGENIC_SDK_ADD_GC2063_IQ_T40
 endef
 INGENIC_SDK_POST_PATCH_HOOKS += INGENIC_SDK_ADD_GC2063_IQ_T40
 
+# A sensor driver takes one sensor per name. Boards with two GC2063 (UBIA
+# Zeratul) load the same driver a second time as gc206b.
+define INGENIC_SDK_ADD_GC206B_T40
+	d=$(@D)/4.4.94/sensor-src/t40; \
+	if [ -f $$d/gc2063.c ] && [ ! -f $$d/gc206b.c ]; then \
+		sed 's/^#define SENSOR_NAME "gc2063"/#define SENSOR_NAME "gc206b"/' \
+			$$d/gc2063.c > $$d/gc206b.c; \
+	fi
+endef
+INGENIC_SDK_POST_PATCH_HOOKS += INGENIC_SDK_ADD_GC206B_T40
+
 $(eval $(kernel-module))
 $(eval $(generic-package))

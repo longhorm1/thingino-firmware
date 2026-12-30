@@ -1,12 +1,6 @@
 {
-  "//": "DRAFT for UBIA Zeratul (T40N+GC2063+Hi3861). Values marked TODO must be read from stock t40_motor.ko / running camera before first flash.",
   "gpio": {
-    "button_reset": "TODO",
     "ir_far_led": 90,
-    "ircut": "TODO TODO",
-    "mmc_cd": "TODO (SD slot on MMC0/13060000.msc)",
-    "sda": "TODO",
-    "scl": "TODO",
     "speaker": 63
   },
   "motors": {

@@ -1,0 +1,21 @@
+#!/bin/sh
+
+# The ONVIF server knows two profiles only. The second one is normally the
+# small picture of the zoom lens; give it to the fixed lens instead. This has
+# to come after S96onvif_discovery, which fills in the usual address.
+
+case "$1" in
+	start)
+		grep -q "^\[sensor1\]" /etc/raptor.conf || exit 0
+		tmp=$(mktemp)
+		echo '{"profiles":{"stream1":{}}}' >"$tmp"
+		url=$(jct /etc/onvif.json get profiles.stream0.url)
+		jct "$tmp" set profiles.stream1.url "${url%/*}/ch2"
+		jct "$tmp" set profiles.stream1.width 1920
+		jct "$tmp" set profiles.stream1.height 1080
+		jct "$tmp" set profiles.stream1.snapurl "http://%s/x/ch2.jpg"
+		jct /etc/onvif.json import "$tmp"
+		rm -f "$tmp"
+		;;
+esac
+exit 0

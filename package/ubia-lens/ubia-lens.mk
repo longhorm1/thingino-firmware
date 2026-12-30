@@ -39,6 +39,7 @@ define UBIA_LENS_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/S62ubia-battery $(TARGET_DIR)/etc/init.d/S62ubia-battery
 	$(INSTALL) -D -m 0755 $(@D)/S63ubia-track $(TARGET_DIR)/etc/init.d/S63ubia-track
 	$(INSTALL) -D -m 0755 $(@D)/S64ubia-eco $(TARGET_DIR)/etc/init.d/S64ubia-eco
+	$(INSTALL) -D -m 0755 $(@D)/S98ubia-lens2 $(TARGET_DIR)/etc/init.d/S98ubia-lens2
 endef
 
 # thingino-onvif installs onvif.json with its own ranges and commands.
@@ -79,6 +80,14 @@ define UBIA_LENS_RAPTOR_RESTART
 	fi
 endef
 UBIA_LENS_TARGET_FINALIZE_HOOKS += UBIA_LENS_RAPTOR_RESTART
+
+# Settings of raptor.conf that raptor.config has no symbols for.
+define UBIA_LENS_RAPTOR_CONF
+	if [ -f $(TARGET_DIR)/etc/raptor.conf ]; then \
+		$(SHELL) $(UBIA_LENS_PKGDIR)/files/raptor-conf.sh $(TARGET_DIR)/etc/raptor.conf; \
+	fi
+endef
+UBIA_LENS_TARGET_FINALIZE_HOOKS += UBIA_LENS_RAPTOR_CONF
 
 # After sleep and reboot the head need not look for its stops again.
 define UBIA_LENS_KEEP_POSITION

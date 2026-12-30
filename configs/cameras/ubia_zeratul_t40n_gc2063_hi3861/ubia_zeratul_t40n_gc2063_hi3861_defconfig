@@ -1,8 +1,12 @@
-# NAME: UBIA Zeratul (T40N, GC2063, Hi3861L, PTZ)
+# NAME: UBIA Zeratul (T40N, 2x GC2063, Hi3861L, PTZ)
 # FRAG: soc-xburst2 core
 BR2_INGENIC_SOC_MODEL="t40n"
 FLASH_SIZE_MB=16
 BR2_SENSOR_1_NAME="gc2063"
+# the fixed lens: same sensor, same driver under a second name
+BR2_THINGINO_IMAGE_SENSOR_QTY=2
+BR2_SENSOR_2_NAME="gc206b"
+BR2_SENSOR_2_IQ_NAME="gc2063"
 BR2_THINGINO_RMEM_MB=58
 # for the person detector of ubia-track
 BR2_THINGINO_NMEM_MB=6
