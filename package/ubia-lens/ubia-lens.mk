@@ -28,6 +28,9 @@ define UBIA_LENS_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/ubia-recordings $(TARGET_DIR)/usr/sbin/ubia-recordings
 	$(INSTALL) -D -m 0755 $(@D)/ubia-track $(TARGET_DIR)/usr/sbin/ubia-track
 	$(INSTALL) -D -m 0755 $(@D)/ubia-head $(TARGET_DIR)/usr/sbin/ubia-head
+	# for the detector libraries of ubia-track, which everybody has to take
+	# from the stock firmware of their own camera (docs/hardware/ubia-zeratul)
+	$(INSTALL) -D -m 0755 $(STAGING_DIR)/usr/lib/libstdc++.so.6 $(TARGET_DIR)/usr/lib/ubia/libstdc++.so.6
 	$(INSTALL) -D -m 0755 $(@D)/recordings.cgi $(TARGET_DIR)/var/www/x/recordings.cgi
 	$(INSTALL) -D -m 0644 $(@D)/nagrania.html $(TARGET_DIR)/var/www/nagrania.html
 	$(INSTALL) -D -m 0755 $(@D)/S30ubia-light $(TARGET_DIR)/etc/init.d/S30ubia-light
