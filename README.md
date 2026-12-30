@@ -1,6 +1,15 @@
 Thingino
 --------
 
+> [!TIP]
+> **This fork adds the UBIA / UBox "Zeratul" camera** (solar PTZ camera, Ingenic T40N,
+> two GC2063, Hi3861L Wi-Fi): how to free it from the cloud, a ready image, Home
+> Assistant files. Start here: **[guide in English](docs/hardware/ubia-zeratul/README.md)** ·
+> **[instrukcja po polsku](docs/hardware/ubia-zeratul/README.pl.md)** ·
+> [downloads](https://github.com/longhorm1/thingino-firmware/releases)
+>
+> For every other camera use the original project: https://github.com/themactep/thingino-firmware
+
 Thingino (_/θinˈdʒiːno/_, _thin-jee-no_) is an open-source firmware for Ingenic SoC IP cameras.
 
 ![Thingino Web UI][10]

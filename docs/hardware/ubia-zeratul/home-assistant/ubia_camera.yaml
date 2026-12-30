@@ -1,0 +1,164 @@
+# Home Assistant package for the UBIA Zeratul camera: battery, power, memory
+# card, speed of turning, following people, power saving.
+#
+# Copy to config/packages/ubia_camera.yaml. configuration.yaml needs:
+#   homeassistant:
+#     packages: !include_dir_named packages
+#
+# Replace the two values marked CHANGE. The states are in Polish because
+# kamera-ptz-card.js looks for exactly these words.
+
+# Answers the Wi-Fi chip of the sleeping camera. Copy the folder
+# package/hi3861-ubia/home-assistant/ubia_standby to config/custom_components
+# first. Leave this block out if you do not want power saving.
+ubia_standby:
+  # CHANGE: a free address of your network, outside of the DHCP range. NOT the
+  # address of Home Assistant. The camera gets the same one in
+  # /etc/ubia-eco.conf
+  address: 192.0.2.10
+
+input_number:
+  kamera_bateria_odczyt:
+    name: Kamera bateria odczyt
+    icon: mdi:battery
+    min: 0
+    max: 100
+    mode: box
+    unit_of_measurement: "%"
+
+input_boolean:
+  kamera_prad_odczyt:
+    name: Kamera prad odczyt
+    icon: mdi:power-plug
+
+input_text:
+  kamera_karta_odczyt:
+    name: Kamera karta odczyt
+    icon: mdi:micro-sd
+    max: 60
+
+input_select:
+  kamera_szybkosc:
+    name: Kamera szybkosc
+    icon: mdi:speedometer
+    options: ["Wolna", "Średnia", "Szybka"]
+  kamera_sledzenie:
+    name: Kamera sledzenie
+    icon: mdi:motion-sensor
+    options: ["Wyłączone", "Czuwa", "Śledzi", "Błąd"]
+  kamera_oszczedzanie:
+    name: Kamera oszczedzanie
+    icon: mdi:leaf
+    options: ["Wyłączone", "Czuwa", "Na kablu", "Śpi"]
+
+template:
+  - sensor:
+      - name: Kamera bateria
+        unique_id: ubia_kamera_bateria
+        device_class: battery
+        state_class: measurement
+        unit_of_measurement: "%"
+        state: "{{ states('input_number.kamera_bateria_odczyt') | int(0) }}"
+        availability: &fresh >-
+          {{ states.input_number.kamera_bateria_odczyt is not none and
+             now() - states.input_number.kamera_bateria_odczyt.last_reported < timedelta(minutes=5) }}
+      - name: Kamera zasilanie
+        unique_id: ubia_kamera_zasilanie
+        availability: *fresh
+        state: >-
+          {% if is_state('input_boolean.kamera_prad_odczyt', 'off') %}Na baterii
+          {%- elif states('input_number.kamera_bateria_odczyt') | int(0) >= 100 %}Prąd, naładowana
+          {%- else %}Prąd, ładuje się{% endif %}
+      - name: Kamera karta
+        unique_id: ubia_kamera_karta
+        availability: *fresh
+        state: >-
+          {{ {'ok': 'Podłączona', 'none': 'Brak karty'}.get(
+             states('input_text.kamera_karta_odczyt').split(';')[0], 'Nie działa') }}
+      - name: Kamera karta zajete
+        unique_id: ubia_kamera_karta_zajete
+        availability: &card >-
+          {{ states.input_number.kamera_bateria_odczyt is not none and
+             now() - states.input_number.kamera_bateria_odczyt.last_reported < timedelta(minutes=5) and
+             states('input_text.kamera_karta_odczyt').startswith('ok;') }}
+        state: >-
+          {% set k = states('input_text.kamera_karta_odczyt').split(';') %}
+          {%- set used = (k[1] | int(0)) * 1024 / 1e9 %}
+          {%- set all = (k[2] | int(0)) * 1024 / 1e9 -%}
+          Zajęte {{ (used | round(1) if used < 10 else used | round | int) | string | replace('.', ',') }} z {{ all | round | int }} GB
+      - name: Kamera karta wolne miejsce
+        unique_id: ubia_kamera_karta_wolne
+        device_class: data_size
+        state_class: measurement
+        unit_of_measurement: GB
+        availability: *card
+        state: >-
+          {% set k = states('input_text.kamera_karta_odczyt').split(';') %}
+          {{- (((k[2] | int(0)) - (k[1] | int(0))) * 1024 / 1e9) | round(1) }}
+
+automation:
+  - id: ubia_kamera_stan
+    alias: "Kamera: stan baterii, karty i trybów"
+    description: The camera reports once a minute, and at once after a change.
+    mode: queued
+    max: 5
+    triggers:
+      - trigger: webhook
+        # CHANGE: make up a long random id, it works like a password. The camera
+        # gets the same one in /etc/ubia-battery.conf
+        webhook_id: CHANGE-ME-long-random-text
+        allowed_methods: [POST]
+        local_only: true
+    conditions:
+      - "{{ trigger.data.battery | default(-1) | int(-1) in range(0, 101) and trigger.data.power | default('') in ['0', '1'] }}"
+    actions:
+      - action: input_number.set_value
+        target: { entity_id: input_number.kamera_bateria_odczyt }
+        data: { value: "{{ trigger.data.battery | int }}" }
+      - action: "input_boolean.turn_{{ 'on' if trigger.data.power == '1' else 'off' }}"
+        target: { entity_id: input_boolean.kamera_prad_odczyt }
+      - if: "{{ trigger.data.card | default('') in ['ok', 'none', 'error'] }}"
+        then:
+          - action: input_text.set_value
+            target: { entity_id: input_text.kamera_karta_odczyt }
+            data:
+              value: "{{ trigger.data.card }};{{ trigger.data.card_used | default(0) | int(0) }};{{ trigger.data.card_total | default(0) | int(0) }}"
+      - if: "{{ trigger.data.speed | default('') in ['slow', 'medium', 'fast'] }}"
+        then:
+          - action: input_select.select_option
+            target: { entity_id: input_select.kamera_szybkosc }
+            data:
+              option: "{{ {'slow': 'Wolna', 'medium': 'Średnia', 'fast': 'Szybka'}[trigger.data.speed] }}"
+      - if: "{{ trigger.data.track | default('') in ['off', 'watch', 'follow', 'failed'] }}"
+        then:
+          - action: input_select.select_option
+            target: { entity_id: input_select.kamera_sledzenie }
+            data:
+              option: "{{ {'off': 'Wyłączone', 'watch': 'Czuwa', 'follow': 'Śledzi', 'failed': 'Błąd'}[trigger.data.track] }}"
+      - if: "{{ trigger.data.eco | default('') in ['off', 'awake', 'power', 'sleep'] }}"
+        then:
+          - action: input_select.select_option
+            target: { entity_id: input_select.kamera_oszczedzanie }
+            data:
+              option: "{{ {'off': 'Wyłączone', 'awake': 'Czuwa', 'power': 'Na kablu', 'sleep': 'Śpi'}[trigger.data.eco] }}"
+
+  - id: ubia_kamera_sen
+    alias: "Kamera: sen"
+    description: The Wi-Fi chip of the sleeping camera reports the battery to ubia_standby.
+    mode: queued
+    max: 5
+    triggers:
+      - trigger: event
+        event_type: ubia_standby_message
+        event_data:
+          kind: iotalive
+          uid: HOMEASSISTANT0000000   # the made-up ID in hi3861-ubia, not a cloud ID
+    conditions:
+      - "{{ trigger.event.data.battery | default(-1) | int(-1) in range(0, 101) }}"
+    actions:
+      - action: input_number.set_value
+        target: { entity_id: input_number.kamera_bateria_odczyt }
+        data: { value: "{{ trigger.event.data.battery | int }}" }
+      - action: input_select.select_option
+        target: { entity_id: input_select.kamera_oszczedzanie }
+        data: { option: "Śpi" }

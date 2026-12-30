@@ -1,0 +1,88 @@
+# A dashboard view for the camera (type: sections). Paste it as one entry under
+# "views:" in the raw configuration editor.
+# CHANGE camera.CAMERA_profile_0 / _1 to the entities that the ONVIF integration
+# made, and CAMERA-ADDRESS to the address of the camera.
+title: Kamera
+path: kamera
+icon: mdi:cctv
+type: sections
+max_columns: 2
+sections:
+  - type: grid
+    cards:
+      - type: tile
+        entity: sensor.kamera_bateria
+        name: Ładuje się
+        icon: mdi:battery-charging
+        color: green
+        grid_options: { columns: 6 }
+        visibility:
+          - { condition: state, entity: sensor.kamera_zasilanie, state: "Prąd, ładuje się" }
+      - type: tile
+        entity: sensor.kamera_bateria
+        name: Prąd, naładowana
+        icon: mdi:battery-charging-100
+        color: green
+        grid_options: { columns: 6 }
+        visibility:
+          - { condition: state, entity: sensor.kamera_zasilanie, state: "Prąd, naładowana" }
+      - type: tile
+        entity: sensor.kamera_bateria
+        name: Na baterii
+        grid_options: { columns: 6 }
+        visibility:
+          - { condition: state, entity: sensor.kamera_zasilanie, state: "Na baterii" }
+      - type: tile
+        entity: sensor.kamera_bateria
+        name: Brak kontaktu
+        icon: mdi:battery-off
+        grid_options: { columns: 6 }
+        visibility:
+          - { condition: state, entity: sensor.kamera_zasilanie, state: [unavailable, unknown] }
+      - type: tile
+        entity: sensor.kamera_karta_zajete
+        name: Karta podłączona
+        icon: mdi:micro-sd
+        color: green
+        grid_options: { columns: 6 }
+        visibility:
+          - { condition: state, entity: sensor.kamera_karta, state: "Podłączona" }
+      - type: tile
+        entity: sensor.kamera_karta
+        name: Karta pamięci
+        icon: mdi:sd-off
+        color: red
+        grid_options: { columns: 6 }
+        visibility:
+          - { condition: state, entity: sensor.kamera_karta, state_not: "Podłączona" }
+      - type: picture-entity
+        entity: camera.CAMERA_profile_0
+        name: Obiektyw ruchomy
+        camera_view: live
+        show_state: false
+        grid_options: { columns: full }
+      - type: picture-entity
+        entity: camera.CAMERA_profile_1
+        name: Obiektyw nieruchomy
+        camera_view: live
+        show_state: false
+        grid_options: { columns: full }
+  - type: grid
+    cards:
+      - type: custom:kamera-ptz-card
+        entity: camera.CAMERA_profile_0
+        szybkosc: input_select.kamera_szybkosc
+        sledzenie: input_select.kamera_sledzenie
+        oszczedzanie: input_select.kamera_oszczedzanie
+        rozmowa: https://CAMERA-ADDRESS/preview.html
+        # https_ha: https://home-assistant.example   # if you have HTTPS
+        grid_options: { columns: full }
+      - type: button
+        name: Nagrania
+        icon: mdi:filmstrip-box-multiple
+        icon_height: 32px
+        show_state: false
+        grid_options: { columns: full, rows: 2 }
+        tap_action:
+          action: url
+          url_path: https://CAMERA-ADDRESS/nagrania.html
