@@ -10,6 +10,7 @@ IF=wlan0
 RESOLV=/tmp/resolv.conf
 INTERVAL=2
 DOWN_POLLS=2
+EARLY=/run/hi3861-net.early	# pid of the one started before init's
 
 log() { logger -t hi3861-net "$*"; }
 
@@ -94,6 +95,20 @@ deconfig() {
 	log "link down, $IF deconfigured"
 }
 
+# Set up already, by the early one? Then leave the connections alone.
+configured() {
+	[ "$(tr 'A-Z' 'a-z' < /sys/class/net/$IF/address)" = "$(echo "$S_MAC" | tr 'A-Z' 'a-z')" ] &&
+		ip -4 addr show dev $IF | grep -q "inet $S_IP/" && [ -s "$RESOLV" ]
+}
+
+if [ "$1" = early ]; then
+	echo $$ > $EARLY
+	INTERVAL=1
+elif [ -s $EARLY ]; then
+	kill "$(cat $EARLY)" 2>/dev/null
+	rm -f $EARLY
+fi
+
 APPLIED=
 DOWN=0
 while :; do
@@ -105,7 +120,9 @@ while :; do
 		elif have_lease; then
 			DOWN=0
 			key="$S_MAC $S_IP $S_NETMASK $S_GW $S_DNS $S_DNS2"
-			if [ "$key" != "$APPLIED" ]; then
+			if [ -z "$APPLIED" ] && configured; then
+				APPLIED=$key
+			elif [ "$key" != "$APPLIED" ]; then
 				apply && APPLIED=$key
 			elif ! ip -4 addr show dev $IF | grep -q "inet $S_IP/"; then
 				apply

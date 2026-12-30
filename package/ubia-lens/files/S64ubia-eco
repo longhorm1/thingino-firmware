@@ -4,7 +4,7 @@
 # to sleep. With external power it stays awake.
 #
 # "on" and "off" are remembered; ubia-ptz calls them for presets 104 and 105.
-# While asleep the Wi-Fi chip needs somebody to talk to, once a minute. That is
+# While asleep the Wi-Fi chip needs somebody to talk to, twice a minute. That is
 # the SERVER in /etc/ubia-eco.conf; without it the camera stays awake. It must
 # not be the address that Home Assistant opens the picture from, see
 # hi3861-ubia.c. A server for Home Assistant: package/hi3861-ubia/home-assistant.
@@ -48,8 +48,11 @@ last_motion() {
 	echo "$m"
 }
 
-# Without an answer the chip would restart the camera over and over.
+# Without an answer the chip would restart the camera over and over. After a
+# wake-up by motion the chip keeps the answer for itself, but it is still in
+# touch with the server then, or it would have restarted already.
 server_there() {
+	[ "$(value WOKE)" = 1 ] && return
 	[ -n "$(echo uid=check | nc -w 3 "$SERVER" 443 2>/dev/null | head -c 2)" ]
 }
 
@@ -98,7 +101,7 @@ go_to_sleep() {
 }
 
 loop() {
-	since=$(now) wait=$FIRST looks=0
+	since=$(now) wait=$FIRST looks=0 missed=0
 	event=$since
 	slept=$(cat $SLEPT 2>/dev/null)
 	rm -f $SLEPT
@@ -124,11 +127,15 @@ loop() {
 		[ $((t - event)) -lt $VIEW ] && busy && since=$t
 		[ $((t - since)) -ge "$wait" ] || continue
 		if server_there; then
+			missed=0
 			go_to_sleep
-		else
-			logger -t ubia-eco "no answer from $SERVER, staying awake"
+			since=$(now) event=$since wait=$RETRY
+			continue
 		fi
-		since=$(now) event=$since wait=$RETRY
+		# It is silent for a while after it has woken the camera.
+		logger -t ubia-eco "no answer from $SERVER, staying awake"
+		missed=$((missed + 1)) since=$(now) wait=$SHORT
+		[ $missed -lt 3 ] || wait=$RETRY
 	done
 }
 

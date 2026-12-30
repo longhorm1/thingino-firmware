@@ -1,12 +1,12 @@
 """Stands in for the cloud while a UBIA battery camera sleeps.
 
 The Wi-Fi chip of the camera stays awake, logs in here (TCP 443, fixed in its
-firmware) and reports once a minute. It resets, and wakes the camera, when a
+firmware) and reports twice a minute. It resets, and wakes the camera, when a
 message is not answered within 25 seconds. Any answer will do.
 
 Every message becomes the event ubia_standby_message. The service
 ubia_standby.wake wakes the camera by being silent for a while: the chip gives
-up and restarts everything, which takes one to two minutes.
+up and restarts everything, which takes about a minute.
 
 From the first login until its next reset the chip keeps every packet from this
 server for itself, also when the camera is awake. If Home Assistant used the
@@ -30,7 +30,7 @@ PORT = 443
 WAKE_SILENCE = 120  # seconds
 MESSAGE = re.compile(rb"^([a-z]{1,16})=([0-9A-Za-z]{0,20})(?:\[([0-9a-f]{2})\+([0-9a-f]{2})\])?")
 MAX_CLIENTS = 16
-SILENCE = 200  # seconds; the camera reports every 60
+SILENCE = 200  # seconds; the camera reports every 30 to 60
 
 CONFIG_SCHEMA = vol.Schema(
     {DOMAIN: vol.Schema({vol.Required("address"): vol.All(str, lambda a: str(ipaddress.IPv4Address(a)))})},

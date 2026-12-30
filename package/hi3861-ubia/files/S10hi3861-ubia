@@ -14,6 +14,8 @@ case "$1" in
 		echo "Starting the Wi-Fi chip"
 		modprobe hichannel $OPTS
 		setsid $DAEMON early </dev/null >/dev/null 2>&1 &
+		# The network too: at the end of the boot is 15 s later.
+		setsid hi3861-net early </dev/null >/dev/null 2>&1 &
 		;;
 	stop) ;;
 	*)

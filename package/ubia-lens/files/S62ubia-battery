@@ -66,6 +66,8 @@ URL=
 case "$1" in
 	start)
 		[ -n "$URL" ] || exit 0
+		# S33ubia-wake may have started it already.
+		[ -f $PIDFILE ] && kill -0 "$(cat $PIDFILE)" 2>/dev/null && exit 0
 		report </dev/null >/dev/null 2>&1 &
 		echo $! >$PIDFILE
 		;;

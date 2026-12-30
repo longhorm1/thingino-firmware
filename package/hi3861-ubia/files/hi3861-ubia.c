@@ -40,9 +40,10 @@
  * The caller has to stop writing to the card and unmount it first.
  *
  * Asleep, the chip wants a server. It connects to TCP port 443 of the address
- * in /etc/ubia-eco.conf (SERVER=a.b.c.d), sends "uid=<ID>" and then once a
- * minute "iotalive=<ID>[bb+rr]", battery and RSSI in hex. Any answer will do.
- * Without one it restarts itself and the camera.
+ * in /etc/ubia-eco.conf (SERVER=a.b.c.d), sends "uid=<ID>" and then every
+ * REPORT seconds (30 to 60, same file) "iotalive=<ID>[bb+rr]", battery and
+ * RSSI in hex. Any answer will do. Without one it restarts itself and the
+ * camera.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -227,6 +228,15 @@ static size_t build_sensor_hours(uint8_t *m)
 	return LEN_SENSOR_HOURS;
 }
 
+/*
+ * The chip notices only with a report that its server has gone, so this decides
+ * how long it takes to wake the camera from the network. It stops reporting
+ * after the first one with 10 or 15 seconds.
+ */
+#define REPORT_MIN	30
+#define REPORT_MAX	60
+static int report_s = REPORT_MIN;
+
 static size_t build_alive_req(uint8_t *m, const uint8_t *server)
 {
 	int i;
@@ -236,7 +246,7 @@ static size_t build_alive_req(uint8_t *m, const uint8_t *server)
 	m[1] = LEN_ALIVE_REQ;
 	for (i = 4; i < 0x14; i += 4)	/* room for four of them */
 		memcpy(m + i, server, 4);
-	m[0x16] = 60;			/* seconds between two reports */
+	m[0x16] = report_s;		/* seconds between two reports */
 	return LEN_ALIVE_REQ;
 }
 
@@ -312,8 +322,12 @@ static int load_server(const char *path, uint8_t *server)
 
 	if (!f)
 		return -1;
-	while (ok && fgets(line, sizeof(line), f)) {
-		if (!(v = conf_value(line, "SERVER")) ||
+	while (fgets(line, sizeof(line), f)) {
+		if ((v = conf_value(line, "REPORT")) && atoi(v) >= REPORT_MIN && atoi(v) <= REPORT_MAX) {
+			report_s = atoi(v);
+			continue;
+		}
+		if (!ok || !(v = conf_value(line, "SERVER")) ||
 		    sscanf(v, "%u.%u.%u.%u%c", a, a + 1, a + 2, a + 3, &rest) != 4 ||
 		    (a[0] | a[1] | a[2] | a[3]) > 255 || !a[0])
 			continue;
