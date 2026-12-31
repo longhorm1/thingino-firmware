@@ -13,6 +13,12 @@ SETTLE=20
 REGS="0x10022160 0x100221e0 0x10022260 0x100222e0 0x10022360"
 FRAMES=/proc/jz/isp/isp-w02
 
+# The automatic white balance is a third too blue for the moving lens: grey
+# paving came out purple. So red and blue are fixed for daylight, measured on
+# grey concrete under clouds. Leave it empty for automatic. At night the picture
+# is black and white anyway.
+WHITE_BALANCE="420 420"
+
 running() {
 	# "(FRAMES, 0, 0, 0), (FRAMES, 0, 0, 0), ..." of both lenses
 	sed -n 2p $FRAMES 2>/dev/null | grep -qE '^\([1-9][0-9]*,[^)]*\), \([1-9]'
@@ -27,11 +33,19 @@ apply() {
 	done
 	for r in $REGS; do devmem "$r" 32 $SETTLE; done
 	logger -t ubia-csi "settle time $SETTLE"
+	[ -n "$WHITE_BALANCE" ] || return 0
+	i=0
+	# shellcheck disable=SC2086
+	until raptorctl rvd set-wb manual $WHITE_BALANCE --sensor 0 2>/dev/null | grep -q '"ok"'; do
+		i=$((i + 1))
+		[ $i -gt 20 ] && logger -t ubia-csi "white balance not set" && return 1
+		sleep 1
+	done
 }
 
 case "$1" in
 	start)
-		echo "Setting the timing of the lenses"
+		echo "Setting the timing and colours of the lenses"
 		apply </dev/null >/dev/null 2>&1 &
 		;;
 	stop) ;;
