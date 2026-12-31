@@ -256,12 +256,19 @@ other software too:
 | 99 / 100 / 101 | turning speed slow / medium / fast |
 | 102 / 103 | follow people on / off |
 | 104 / 105 | power saving on / off |
+| 106 | learn the focus of the whole range, or stop that |
 
 ```yaml
 action: onvif.ptz
 target: { entity_id: camera.CAMERA_profile_0 }
 data: { move_mode: GotoPreset, preset: PresetToken_90, speed: 0.5 }
 ```
+
+**Focus.** The camera remembers where the picture was sharp, for every place it has looked at
+and every zoom, and goes straight there next time; only a short correction follows. Preset 106
+(on the card: *Naucz ostrości od nowa*) visits the whole range and learns it at once. That takes
+about twenty minutes, by day, with the head turning and zooming by itself; turning it by
+hand stops it. Repeat it when the camera has been moved. The list is in `/etc/ubia-focus.map`.
 
 **Battery, card and buttons.** The files are in [home-assistant/](home-assistant/):
 
@@ -288,7 +295,9 @@ pages opened over HTTPS.
 
 With power saving on, the camera sleeps on battery while nothing happens. The motion
 sensor wakes it, it records both lenses, and about a minute after the last motion it
-sleeps again. With external power it stays awake.
+sleeps again. With external power it stays awake, unless that power does not keep the
+battery up, like the solar panel in winter. The camera notices that within about 35
+minutes and then sleeps as on battery until a charger or the sun makes up for it.
 
 While it sleeps, only the Wi-Fi chip is on, and that chip insists on a
 server to report to. Without one it restarts the camera within half a minute.

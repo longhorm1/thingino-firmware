@@ -29,7 +29,7 @@ card() {
 space() { [ "$card" = ok ] && df -k $CARD | awk 'END { print "&card_used=" $3 "&card_total=" $2 }'; }
 
 send() {
-	curl -s -f -m 8 -o /dev/null -d "battery=$battery&power=$power&adc=$(value BATTERY_ADC)&rssi=$(value RSSI)&speed=$speed&track=$track&eco=$eco&card=$card$(space)" "$URL"
+	curl -s -f -m 8 -o /dev/null -d "battery=$battery&power=$power&adc=$(value BATTERY_ADC)&rssi=$(value RSSI)&speed=$speed&track=$track&eco=$eco&scan=$scan&card=$card$(space)" "$URL"
 }
 
 look() {
@@ -40,6 +40,9 @@ look() {
 	track=${track:-off}
 	eco=$(cat /run/ubia-eco.state 2>/dev/null)
 	eco=${eco:-off}
+	# percent of the range that ubia-scan has done
+	scan=$(cat /run/ubia-scan.state 2>/dev/null)
+	scan=${scan:-off}
 }
 
 report() {
@@ -51,8 +54,8 @@ report() {
 		[ -n "$battery" ] && [ -n "$power" ] || continue
 		# It takes a moment to mount a new card.
 		[ "$card" = "$seen" ] || { seen=$card; continue; }
-		[ "$power$card$speed$track$eco" = "$last" ] && [ "$up" -lt $next ] && continue
-		last=$power$card$speed$track$eco
+		[ "$power$card$speed$track$eco$scan" = "$last" ] && [ "$up" -lt $next ] && continue
+		last=$power$card$speed$track$eco$scan
 		if send; then
 			next=$((up + 60))
 		else

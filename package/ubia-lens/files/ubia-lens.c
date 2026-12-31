@@ -19,7 +19,10 @@
  *
  * Without -d the arguments are sent to the running daemon:
  *   status | home | af | refocus | zoom POS | step STEPS | glide in|out |
- *   follow POS | focus STEPS | ircut 0|1 | cancel
+ *   follow POS | focus STEPS | ircut 0|1 | cancel | save
+ * "refocus" and every zoom go to the focus that was right last time for this
+ * position of head and zoom, and look farther only if it is not right any more.
+ * "save" writes the list of those to the flash, see ubia-scan.
  * "follow" is a zoom that only puts the focus where it was best last time,
  * without looking for the best place: that takes no longer than the zoom.
  * Requests wait for their turn, but a newer zoom ends a focusing, and "cancel"
@@ -76,6 +79,9 @@
 #define POLISH_DOWN    10	/* how far the place found before may be off */
 #define POLISH_STEP    2
 #define POLISH_COUNT   12
+#define RECALL_DOWN    8	/* the same for a place that was remembered */
+#define RECALL_COUNT   8
+#define DETAIL_MS      70	/* enough by day; the frames are fresh */
 #define STEP_MS        3
 #define SETTLE_MS      130
 #define SWEEP_MS       15	/* while looking for the place on the move */
@@ -94,6 +100,8 @@ static const char *sock_path = "/run/ubia-lens.sock";
 static const char *frame_path = "/run/ubia-lens.yuv";
 static const char *zoom_path = "/run/ubia-lens.zoom";
 static const char *glide_path = "/run/ubia-lens.glide";
+static const char *map_path = "/etc/ubia-focus.map";
+static const char *scan_path = "/run/ubia-scan.state";
 
 static int tty = -1;
 static int listener = -1;
@@ -118,13 +126,47 @@ static struct {
 } lens = { .zoom_max = 761, .zoom = -1, .ratio = 10 };
 
 /*
- * With every zoom the controller also puts the focus where its own table says.
- * The best place is off that by about the same number of steps at any zoom,
- * depending on how far away things are, so remember the last one.
+ * Where the focus is, in steps up from the lower end of its travel. Every zoom
+ * takes it somewhere else, after the table of the controller, and steps past
+ * the end get lost; so go to the end once after a zoom and count from there.
+ * That comes out the same within some four steps, from wherever the zoom came.
  */
-static int moved;		/* focus steps since the last zoom */
-static int offset = -50;	/* moved, when the picture was sharp */
-static int zoomed;		/* and not focused since */
+static int at;
+static int known;		/* and not only guessed */
+#define TRAVEL 240
+#define LEAD   50		/* the controller goes about that far above curve() */
+
+/* Where things some ten metres away are sharp, measured. */
+static const struct { short zoom, at; } far_away[] = {
+	{ 0, 12 }, { 25, 27 }, { 50, 33 }, { 100, 57 }, { 150, 73 }, { 200, 84 },
+	{ 240, 98 }, { 290, 117 }, { 380, 144 }, { 425, 163 }, { 470, 182 },
+	{ 560, 198 }, { 610, 204 }, { 650, 190 }, { 685, 159 }, { 710, 132 },
+	{ 735, 94 }, { 761, 32 },
+};
+
+static int curve(int zoom)
+{
+	int i = 1, n = sizeof(far_away) / sizeof(far_away[0]);
+
+	while (i < n - 1 && far_away[i].zoom < zoom)
+		i++;
+	return far_away[i - 1].at + (far_away[i].at - far_away[i - 1].at) *
+	       (zoom - far_away[i - 1].zoom) / (far_away[i].zoom - far_away[i - 1].zoom);
+}
+
+/* How far from curve() it was sharp last time: farther up for near things. */
+static int offset;
+
+/*
+ * The focus for every place the head has looked at: the offset from
+ * curve() for a position of the head and the zoom. ubia-scan fills it for the whole range. "fv" is
+ * how sharp it was, "flat" is 1 where there is so little detail that climb()
+ * finds nothing.
+ */
+#define PLACES 400
+#define CLOSE  30
+static struct place { int x, y, zoom, offset, fv, flat; } places[PLACES];
+static int nplaces;
 
 static int verbose;
 
@@ -543,13 +585,35 @@ static void focus_settle(int steps, int settle)
 
 		lens_send16(steps > 0 ? CMD_FOCUS_UP : CMD_FOCUS_DOWN, n);
 		pump(20 + n * STEP_MS, NULL);
-		moved += steps > 0 ? n : -n;
+		at += steps > 0 ? n : -n;
+		if (at < 0)
+			at = 0;
+		if (at > TRAVEL)
+			known = 0;
 		steps += steps > 0 ? -n : n;
 	}
 	pump(settle, NULL);
 }
 
 static void focus(int steps) { focus_settle(steps, SETTLE_MS); }
+
+static void find_end(int steps)
+{
+	focus_settle(-steps, 0);
+	if (stop || cancelled)
+		return;
+	at = 0;
+	known = 1;
+}
+
+/* Always up from below, for the play of the gears. */
+static void focus_at(int pos, int settle)
+{
+	if (pos < 0)
+		pos = 0;
+	focus_settle(pos - BELOW * FINE - at, 0);
+	focus_settle(pos - at, settle);
+}
 
 /*
  * Goes up in steps until the picture has clearly been sharper before. Returns
@@ -602,8 +666,7 @@ static int scan(int step, int settle, int count, int past, int percent, uint32_t
  */
 static int back_to(int back, uint32_t best, uint32_t *result)
 {
-	focus(-(back + BELOW) * FINE);
-	focus(BELOW * FINE);
+	focus_at(at - back * FINE, SETTLE_MS);
 	if (cancelled || get_steady_fv(result, best))
 		return -1;
 	if (verbose)
@@ -611,23 +674,137 @@ static int back_to(int back, uint32_t best, uint32_t *result)
 	return *result >= best / 2 ? 0 : -1;
 }
 
+/* ---- what the focus was here last time ---- */
+
+static int head(int *x, int *y)
+{
+	FILE *f = popen("motors -p 2>/dev/null", "r");
+	int n;
+
+	if (!f)
+		return -1;
+	n = fscanf(f, "%d,%d", x, y);
+	pclose(f);
+	return n == 2 ? 0 : -1;
+}
+
+/* In parts of what one picture shows, more or less. Zoomed in it shows less. */
+static int distance(const struct place *p, int x, int y, int zoom)
+{
+	return abs(p->x - x) / 4 + abs(p->y - y) / 2 + abs(p->zoom - zoom) / 2;
+}
+
+static struct place *nearest(int x, int y, int zoom, int limit)
+{
+	struct place *best = NULL;
+
+	for (int i = 0; i < nplaces; i++) {
+		int d = distance(&places[i], x, y, zoom);
+
+		if (d < limit) {
+			limit = d;
+			best = &places[i];
+		}
+	}
+	return best;
+}
+
+static void load_places(void)
+{
+	FILE *f = fopen(map_path, "r");
+	struct place p;
+
+	nplaces = 0;
+	if (!f)
+		return;
+	while (nplaces < PLACES &&
+	       fscanf(f, "%d %d %d %d %d %d", &p.x, &p.y, &p.zoom, &p.offset, &p.fv,
+		      &p.flat) == 6)
+		places[nplaces++] = p;
+	fclose(f);
+}
+
+static int save_places(void)
+{
+	char tmp[64];
+	FILE *f;
+	int ret;
+
+	snprintf(tmp, sizeof(tmp), "%s.tmp", map_path);
+	f = fopen(tmp, "w");
+	if (!f)
+		return -1;
+	for (int i = 0; i < nplaces; i++)
+		fprintf(f, "%d %d %d %d %d %d\n", places[i].x, places[i].y, places[i].zoom,
+			places[i].offset, places[i].fv, places[i].flat);
+	ret = ferror(f);
+	ret |= fclose(f);
+	return ret ? -1 : rename(tmp, map_path);
+}
+
+static void learn(int x, int y, int fv, int flat)
+{
+	struct place *p = nearest(x, y, lens.zoom, nplaces < PLACES ? CLOSE : INT32_MAX);
+	int news = !p || abs(p->offset - offset) > 4 || p->flat != flat;
+
+	if (!known)
+		return;
+	if (!p)
+		p = &places[nplaces++];
+	*p = (struct place){ x, y, lens.zoom, offset, fv, flat };
+	if (news && access(scan_path, F_OK))
+		save_places();
+}
+
+/*
+ * Where it should be sharp: from the place itself, or between the nearest ones
+ * with less and with more zoom. Returns the place itself, if there is one.
+ */
+static struct place *expect(int x, int y, int zoom, int *pos)
+{
+	struct place *lo = NULL, *hi = NULL, *p = nearest(x, y, zoom, 2 * CLOSE);
+	int lo_d = 400, hi_d = 400, o = offset;
+
+	for (int i = 0; !p && i < nplaces; i++) {
+		int d = distance(&places[i], x, y, zoom);
+
+		if (places[i].flat)
+			continue;
+		if (places[i].zoom <= zoom && d < lo_d) {
+			lo_d = d;
+			lo = &places[i];
+		}
+		if (places[i].zoom >= zoom && d < hi_d) {
+			hi_d = d;
+			hi = &places[i];
+		}
+	}
+	if (p)
+		o = p->offset;
+	else if (lo && hi && hi->zoom > lo->zoom)
+		o = lo->offset + (hi->offset - lo->offset) * (zoom - lo->zoom) /
+		    (hi->zoom - lo->zoom);
+	else if (lo || hi)
+		o = lo ? lo->offset : hi->offset;
+	*pos = curve(zoom) + o;
+	return p;
+}
+
 /*
  * The last few steps, judged by the full picture. Always up from below, for the
- * play of the gears. Nothing is lost if this fails, the place was good before.
+ * play of the gears. Returns 0 if there was a clear peak, 1 if all looks the same.
  */
-static void polish(void)
+static int stands_out;		/* the peak against the lowest value, in tenths */
+
+static int climb(int down, int count)
 {
 	uint32_t v[POLISH_COUNT + 1], best = 0, low = UINT32_MAX, now = 0, before;
-	int i, best_i = 0, tries = 0;
+	int i, best_i = 0;
 
-again:
-	focus(-POLISH_DOWN - BELOW * FINE);
-	focus(BELOW * FINE);
-	for (i = 0; i <= POLISH_COUNT; i++) {
-		if (i)
-			focus(POLISH_STEP);
+	focus_at(at - down, DETAIL_MS);
+	for (i = 0; ; i++) {
 		if (stop || cancelled || get_detail(&v[i]))
-			return;
+			return -1;
 		if (verbose)
 			printf(" %u", (unsigned)v[i]);
 		if (v[i] < low)
@@ -637,50 +814,95 @@ again:
 			best_i = i;
 		}
 		/* There are little false peaks; the real one stands out. */
-		if (i - best_i >= 2 && best_i && best / 2 > low && v[i] < best / 100 * 85)
+		if (i >= count || (i - best_i >= 2 && best_i && best / 2 > low &&
+				   v[i] < best / 100 * 85))
 			break;
+		focus_settle(POLISH_STEP, DETAIL_MS);
 	}
-	if (i > POLISH_COUNT)
-		i = POLISH_COUNT;
 	if (verbose)
 		printf(" : detail %u, %d back\n", (unsigned)best, i - best_i);
-	if (!best_i && !tries++) {	/* it is farther down */
-		focus(-i * POLISH_STEP);
-		best = 0;
-		goto again;
-	}
+	stands_out = best / (low / 10 + 1);
 	/* To just below it, then single steps: the peak is that narrow. */
-	focus(-(i - best_i + 1) * POLISH_STEP - BELOW * FINE);
-	focus(BELOW * FINE);
-	if (best < low + low / 20) {	/* flat, dark or foggy: back to the middle */
+	focus_at(at - (i - best_i + 1) * POLISH_STEP, DETAIL_MS);
+	if (!best_i || best_i == i || best < low + low / 4) {
 		focus(POLISH_STEP);
-		return;
+		return best < low + low / 4 ? 1 : -1;
 	}
 	for (i = 0, before = 0; i < 3 * POLISH_STEP; i++, before = now) {
 		if (stop || cancelled || get_detail(&now))
-			return;
+			return -1;
 		if (verbose)
 			printf(" %u", (unsigned)now);
 		if (now < before && before >= best / 100 * 85) {	/* one too far */
-			focus(-1 - BELOW * FINE);
-			focus(BELOW * FINE);
+			focus_at(at - 1, SETTLE_MS);
 			break;
 		}
 		if (now >= best)
 			break;
-		focus(1);
+		focus_settle(1, DETAIL_MS);
 	}
 	if (verbose)
-		printf(" : done\n");
+		printf(" : done, at %d\n", at);
+	return 0;
+}
+
+/* Straight to where it was sharp last time, and a short look around there. */
+static int recall(uint32_t *result, int x, int y)
+{
+	int pos, edge;
+	struct place *p = expect(x, y, lens.zoom, &pos);
+
+	/* Learning anew does not take the old for granted. */
+	if (!access(scan_path, F_OK))
+		p = NULL;
+	if (verbose)
+		printf("recall %d%s", pos, p ? p->flat ? " flat\n" : " known" : "");
+	focus_at(pos, p && p->flat ? SETTLE_MS : 0);
+	if (p && p->flat)
+		return get_fv(result) || *result < (uint32_t)p->fv / 2 ? -1 : 0;
+	edge = climb(RECALL_DOWN, RECALL_COUNT);
+	/* The best was the first or the last: once more, around that. */
+	if (edge < 0 && !cancelled)
+		edge = climb(RECALL_DOWN, RECALL_COUNT);
+	if (edge || get_fv(result)) {
+		if (!cancelled)
+			focus_at(pos, 0);
+		return -1;
+	}
+	/* A false peak looks clear as well, but the picture is not sharp there. */
+	if (stands_out < (p ? 15 : 20) || *result <= CLEAR_PEAK ||
+	    (p && *result < (uint32_t)p->fv / 2)) {
+		focus_at(pos, 0);
+		return -1;
+	}
+	offset = at - curve(lens.zoom);
+	learn(x, y, *result, 0);
+	return 0;
+}
+
+/* Back to the best place of a search, then the last steps; and remember that. */
+static int found(int back, uint32_t best, uint32_t *result, int x, int y, int there)
+{
+	int flat;
+
+	if (back_to(back, best, result))
+		return -1;
+	flat = climb(POLISH_DOWN, POLISH_COUNT);
+	if (cancelled)
+		return -1;
+	offset = at - curve(lens.zoom);
+	if (flat >= 0 && there)
+		learn(x, y, *result, flat);
+	return 0;
 }
 
 /* From the lower end up in coarse steps, around the best place in fine ones. */
-static int autofocus(uint32_t *result)
+static int autofocus(uint32_t *result, int x, int y, int there)
 {
 	uint32_t best;
 	int back, len;
 
-	focus(-FOCUS_TRAVEL);
+	find_end(FOCUS_TRAVEL);
 	back = scan(COARSE, SETTLE_MS, FOCUS_TRAVEL / COARSE, 4, 70, &best, &len);
 	if (back < 0)
 		return -1;
@@ -688,12 +910,7 @@ static int autofocus(uint32_t *result)
 	back = scan(FINE, SETTLE_MS, 4 * COARSE / FINE, 5, 70, &best, &len);
 	if (back < 0)
 		return -1;
-	if (!back_to(back, best, result))
-		polish();
-	/* That went to the end of the travel, which is not counted. */
-	moved = offset;
-	zoomed = 0;
-	return cancelled || !*result ? -1 : 0;
+	return found(back, best, result, x, y, there) || !*result ? -1 : 0;
 }
 
 /*
@@ -704,15 +921,26 @@ static int autofocus(uint32_t *result)
 static int refocus(uint32_t *result)
 {
 	uint32_t best;
-	int back, len, down = NEAR_STEPS;
+	int back, len, down = NEAR_STEPS, x = 0, y = 0, there = !head(&x, &y);
 
-	focus(offset - moved);
+	/* The guess is right within ten steps or so. autofocus() goes all the way. */
+	if (!known)
+		find_end(at + 40);
+	if (there && !recall(result, x, y))
+		return 0;
+	if (cancelled)
+		return -1;
+	if (!there)
+		focus_at(curve(lens.zoom) + offset, 0);
 	for (int look = 0; look < LOOKS; look++) {
+		int end;
+
 		focus(-down * NEAR);
+		end = !at;
 		back = scan(NEAR, SWEEP_MS, NEAR_COUNT, 3, 75, &best, &len);
 		if (back < 0)
 			return -1;
-		if (back == len) {
+		if (back == len && !end) {
 			down = len + 2 * NEAR_STEPS;
 			continue;
 		}
@@ -724,20 +952,15 @@ static int refocus(uint32_t *result)
 		 * and stop for each.
 		 */
 		focus(-(back * NEAR / FINE + SWEEP_LAG + 3) * FINE);
+		end = !at;
 		back = scan(FINE, SETTLE_MS, 4 * COARSE / FINE, 2, 85, &best, &len);
 		if (back < 0)
 			return -1;
-		if (back == len || back_to(back, best, result))
+		if ((back == len && !end) || found(back, best, result, x, y, there))
 			break;
-		polish();
-		/* Steps past the end get lost, so counting on would drift. */
-		if (zoomed)
-			offset = moved;
-		moved = offset;
-		zoomed = 0;
 		return 0;
 	}
-	return cancelled ? -1 : autofocus(result);
+	return cancelled ? -1 : autofocus(result, x, y, there);
 }
 
 static void set_zoom(int pos)
@@ -745,8 +968,8 @@ static void set_zoom(int pos)
 	FILE *f = fopen(zoom_path, "w");
 
 	lens.zoom = pos;
-	moved = 0;
-	zoomed = 1;
+	at = curve(pos) + LEAD;
+	known = 0;
 	if (f) {
 		fprintf(f, "%d\n", pos);
 		fclose(f);
@@ -834,7 +1057,9 @@ static void answer(int fd, const char *req)
 		if (!home())
 			strcpy(out, "ok\n");
 	} else if (!strcmp(req, "af")) {
-		if (!autofocus(&fv))
+		int x = 0, y = 0, there = !head(&x, &y);
+
+		if (!autofocus(&fv, x, y, there))
 			snprintf(out, sizeof(out), "ok sharpness %u\n", (unsigned)fv);
 		else if (cancelled)
 			strcpy(out, "cancelled\n");
@@ -848,8 +1073,13 @@ static void answer(int fd, const char *req)
 
 		if (!ret)
 			ret = zoom_to(v);
-		if (!ret && !cancelled)
-			focus_settle(offset - moved, 0);
+		if (!ret && !cancelled) {
+			int x, y, pos = curve(lens.zoom) + offset;
+
+			if (!head(&x, &y))
+				expect(x, y, lens.zoom, &pos);
+			focus_settle(pos - at, 0);
+		}
 		if (!ret)
 			snprintf(out, sizeof(out), "ok zoom %d\n", lens.zoom);
 	} else if (is_zoom(req)) {
@@ -866,6 +1096,9 @@ static void answer(int fd, const char *req)
 				 lens.zoom, (unsigned)fv);
 		else if (!ret && cancelled)
 			strcpy(out, "cancelled\n");
+	} else if (!strcmp(req, "save")) {
+		if (!save_places())
+			snprintf(out, sizeof(out), "ok %d places\n", nplaces);
 	} else if (sscanf(req, "focus %d", &v) == 1 && abs(v) <= FOCUS_TRAVEL) {
 		focus(v);
 		if (!get_fv(&fv))
@@ -918,6 +1151,7 @@ static int serve(void)
 		return 1;
 	}
 	listener = ls;
+	load_places();
 
 	lens_send(CMD_VERSION, NULL, 0);
 	pump(200, NULL);
@@ -1009,7 +1243,7 @@ int main(int argc, char **argv)
 	}
 	if (optind == argc) {
 		fprintf(stderr, "usage: ubia-lens status | home | af | refocus | zoom POS |"
-			" step STEPS | glide in|out | follow POS | focus STEPS | ircut 0|1 | cancel\n");
+			" step STEPS | glide in|out | follow POS | focus STEPS | ircut 0|1 | cancel | save\n");
 		return 2;
 	}
 	return client(argc - optind, argv + optind);

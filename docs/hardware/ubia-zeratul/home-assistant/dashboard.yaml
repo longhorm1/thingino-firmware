@@ -88,6 +88,7 @@ sections:
         szybkosc: input_select.kamera_szybkosc
         sledzenie: input_select.kamera_sledzenie
         oszczedzanie: input_select.kamera_oszczedzanie
+        skan: input_text.kamera_skan
         rozmowa: https://CAMERA-ADDRESS/preview.html
         # https_ha: https://home-assistant.example   # if you have HTTPS
         grid_options: { columns: full }

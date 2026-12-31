@@ -25,6 +25,7 @@ define UBIA_LENS_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/ubia-ptz $(TARGET_DIR)/usr/sbin/ubia-ptz
 	$(INSTALL) -D -m 0755 $(@D)/ubia-light $(TARGET_DIR)/usr/sbin/ubia-light
 	$(INSTALL) -D -m 0755 $(@D)/ubia-quality $(TARGET_DIR)/usr/sbin/ubia-quality
+	$(INSTALL) -D -m 0755 $(@D)/ubia-scan $(TARGET_DIR)/usr/sbin/ubia-scan
 	$(INSTALL) -D -m 0755 $(@D)/ubia-recordings $(TARGET_DIR)/usr/sbin/ubia-recordings
 	$(INSTALL) -D -m 0755 $(@D)/ubia-track $(TARGET_DIR)/usr/sbin/ubia-track
 	$(INSTALL) -D -m 0755 $(@D)/ubia-head $(TARGET_DIR)/usr/sbin/ubia-head

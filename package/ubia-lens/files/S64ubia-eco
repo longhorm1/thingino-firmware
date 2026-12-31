@@ -1,7 +1,8 @@
 #!/bin/sh
 # Power saving: on battery the camera sleeps while nothing happens. The motion
 # sensor wakes it, it records, and a minute after the last motion it goes back
-# to sleep. With external power it stays awake.
+# to sleep. With external power it stays awake, unless that does not keep the
+# battery up, like a solar panel in winter: then it sleeps as on battery.
 #
 # "on" and "off" are remembered; ubia-ptz calls them for presets 104 and 105.
 # While asleep the Wi-Fi chip needs somebody to talk to, twice a minute. That is
@@ -15,6 +16,7 @@ STATUS=/tmp/hi3861_status
 STATE=/run/ubia-eco.state
 SEEN=/run/ubia-track.seen
 SLEPT=/etc/ubia-eco.slept	# when it went to sleep
+WEAK=/etc/ubia-eco.weak		# external power is not enough; the lowest BATTERY_ADC
 LOOP=/run/ubia-eco.pid
 CARD=/mnt/mmcblk0p1
 
@@ -23,6 +25,10 @@ VIEW=600	# somebody who watches keeps it awake that long after the last motion
 FIRST=90	# seconds it stays awake after a start, at least
 RETRY=600	# after it did not fall asleep, or not for long
 SHORT=60	# seconds; the chip restarts that soon if something is wrong
+SETTLE=300	# the battery voltage sinks for minutes after a start anyway
+WINDOW=900	# two in a row in which it falls by DROP mean weak power; a lamp
+DROP=5		# that goes on only makes one step. 5.5 of BATTERY_ADC are 1 %
+JUMP=50		# so far up again: a charger, or the sun is out
 
 value() { sed -n "s/^$1=//p" $STATUS 2>/dev/null; }
 number() { case "$1" in '' | *[!0-9]*) echo 0 ;; *) echo "$1" ;; esac; }
@@ -70,6 +76,38 @@ look_in() {
 	looks=0
 }
 
+# Whether the power from outside keeps the battery up. $t: now
+enough() {
+	adc=$(number "$(value BATTERY_ADC)")
+	level=$(number "$(value BATTERY)")
+	if [ "$adc" = 0 ]; then
+		[ -z "$low" ]
+		return
+	fi
+	if [ -n "$low" ]; then
+		[ "$adc" -lt "$low" ] && low=$adc
+		[ "$level" -ge 95 ] || [ "$adc" -ge $((low + JUMP)) ] || return 1
+		logger -t ubia-eco "external power is enough again"
+		low= mark=
+		rm -f $WEAK
+	fi
+	if [ -z "$mark" ]; then
+		mark=$adc falls=0 until=$((t + SETTLE)) settled=
+	elif [ "$t" -ge "$until" ]; then
+		if [ -n "$settled" ] && [ "$adc" -le $((mark - DROP)) ] && [ "$level" -lt 95 ]; then
+			falls=$((falls + 1))
+		else
+			falls=0
+		fi
+		mark=$adc until=$((t + WINDOW)) settled=1
+	fi
+	[ "$falls" -ge 2 ] || { [ "$settled" ] && [ "$level" -lt 20 ]; } || return 0
+	logger -t ubia-eco "external power does not keep the battery up"
+	low=$adc
+	echo "$low" >$WEAK
+	return 1
+}
+
 go_to_sleep() {
 	state sleep
 	logger -t ubia-eco "nothing happens, going to sleep"
@@ -83,6 +121,7 @@ go_to_sleep() {
 	ubia-head save
 	/etc/init.d/S61ubia-record stop
 	date +%s >$SLEPT
+	[ -n "$low" ] && value BATTERY_ADC >$WEAK
 	sync
 	umount $CARD 2>/dev/null
 	killall -USR1 hi3861-ubia
@@ -102,13 +141,17 @@ go_to_sleep() {
 
 loop() {
 	since=$(now) wait=$FIRST looks=0 missed=0
-	event=$since
+	event=$since mark=
+	low=$(cat $WEAK 2>/dev/null)
 	slept=$(cat $SLEPT 2>/dev/null)
 	rm -f $SLEPT
 	state awake
 	while sleep 3; do
 		t=$(now)
-		if [ "$(value POWER)" != 0 ]; then
+		[ -f /run/ubia-scan.state ] && since=$t event=$t
+		if [ "$(value POWER)" = 0 ]; then
+			mark=
+		elif enough; then
 			state power
 			look_in
 			since=$t event=$t wait=$QUIET

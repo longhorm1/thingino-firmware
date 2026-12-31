@@ -95,6 +95,7 @@ set_home() {
 # Somebody who turns the head by hand wants it to stay there for a while.
 case "$1 $2" in
 	abs*|rel*|zoom*|in*|out*|home*|"preset 0")
+		[ -z "$UBIA_TRACK" ] && [ -f /run/ubia-scan.state ] && ubia-scan stop
 		[ -z "$UBIA_TRACK" ] && [ -f /run/ubia-track.state ] && touch $HOLD
 		;;
 esac
@@ -172,6 +173,7 @@ case "$1" in
 		echo "103,$p,Do not follow people"
 		echo "104,$p,Save power"
 		echo "105,$p,Do not save power"
+		echo "106,$p,Learn the focus everywhere, or stop that"
 		;;
 	preset)
 		case "$2" in
@@ -192,6 +194,7 @@ case "$1" in
 			103) $TRACK off >/dev/null 2>&1 </dev/null ;;
 			104) $ECO on >/dev/null 2>&1 </dev/null ;;
 			105) $ECO off >/dev/null 2>&1 </dev/null ;;
+			106) ubia-scan toggle ;;
 			*) ptz_presets "$2" ;;
 		esac
 		;;

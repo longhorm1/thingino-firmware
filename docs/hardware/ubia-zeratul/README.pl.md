@@ -254,12 +254,19 @@ programami:
 | 99 / 100 / 101 | obrót wolny / średni / szybki |
 | 102 / 103 | śledzenie osób włącz / wyłącz |
 | 104 / 105 | oszczędzanie energii włącz / wyłącz |
+| 106 | naucz się ostrości w całym zakresie albo przerwij naukę |
 
 ```yaml
 action: onvif.ptz
 target: { entity_id: camera.CAMERA_profile_0 }
 data: { move_mode: GotoPreset, preset: PresetToken_90, speed: 0.5 }
 ```
+
+**Ostrość.** Kamera pamięta, gdzie obraz był ostry, dla każdego oglądanego miejsca i zoomu,
+i następnym razem ustawia to od razu; potem robi tylko krótką poprawkę. Preset 106 (na karcie:
+*Naucz ostrości od nowa*) objeżdża cały zakres i uczy się go za jednym razem. Trwa to około
+20 minut, najlepiej za dnia, a głowica sama się wtedy obraca i przybliża; ręczny obrót przerywa
+naukę. Powtórz ją po przestawieniu kamery. Lista jest w `/etc/ubia-focus.map`.
 
 **Bateria, karta i przyciski.** Pliki są w katalogu [home-assistant/](home-assistant/):
 
@@ -285,7 +292,9 @@ Po minucie widać baterię. Przeglądarka daje mikrofon tylko stronom otwartym p
 
 Przy włączonym oszczędzaniu kamera na baterii śpi, dopóki nic się nie dzieje. Czujnik
 ruchu ją budzi, kamera nagrywa oba obiektywy i około minuty po ostatnim ruchu znów zasypia.
-Przy zasilaniu z kabla nie zasypia.
+Przy zasilaniu z zewnątrz nie zasypia, chyba że bateria i tak spada, jak przy panelu
+słonecznym zimą. Kamera zauważa to po około 35 minutach i wtedy śpi jak na baterii, dopóki
+ładowarka albo słońce nie nadrobią strat.
 
 W czasie snu działa tylko układ WiFi, a on wymaga serwera, do którego się zgłasza. Bez
 niego restartuje kamerę w ciągu pół minuty. Takim serwerem jest `ubia_standby` w Home Assistant.

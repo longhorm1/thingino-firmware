@@ -51,6 +51,10 @@ input_text:
     name: Kamera karta odczyt
     icon: mdi:micro-sd
     max: 60
+  kamera_skan:
+    name: Kamera skan ostrosci
+    icon: mdi:image-filter-center-focus
+    max: 10
 
 input_select:
   kamera_szybkosc:
@@ -216,6 +220,11 @@ automation:
           - action: input_number.set_value
             target: { entity_id: input_number.kamera_napiecie_odczyt }
             data: { value: "{{ (trigger.data.adc | int * 0.3 / 273) | round(3) }}" }
+      - if: "{{ trigger.data.scan | default('') == 'off' or trigger.data.scan | default('') | int(-1) in range(0, 101) }}"
+        then:
+          - action: input_text.set_value
+            target: { entity_id: input_text.kamera_skan }
+            data: { value: "{{ trigger.data.scan }}" }
 
   - id: ubia_kamera_sen
     alias: "Kamera: sen"

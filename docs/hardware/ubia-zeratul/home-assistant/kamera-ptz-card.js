@@ -14,6 +14,7 @@
  * szybkosc: input_select.xxx                    (Wolna, Średnia, Szybka: wspolna dla wszystkich urzadzen)
  * sledzenie: input_select.xxx                  (Wyłączone, Czuwa, Śledzi, Błąd: stan zglaszany przez kamere)
  * oszczedzanie: input_select.xxx               (Wyłączone, Czuwa, Na kablu, Śpi: stan zglaszany przez kamere)
+ * skan: input_text.xxx                         (off albo procent: kamera uczy sie ostrosci w calym zakresie)
  * https_ha: https://nazwa.tailnet.ts.net       (ten sam Home Assistant przez https)
  * rozmowa: https://adres-kamery/preview.html   (gdy https_ha jest nieosiagalne)
  */
@@ -69,6 +70,43 @@ class KameraPtzCard extends HTMLElement {
     this._pokazSzybkosc();
     this._pokazSledzenie();
     this._pokazOszczedzanie();
+    this._pokazSkan();
+  }
+
+  /* Kamera objezdza caly zakres i zapamietuje ostrosc. Zglasza procent albo "off". */
+  _procentSkanu() {
+    const s = this._hass && this._hass.states[this._c.skan];
+    return s && /^\d+$/.test(s.state) ? Number(s.state) : null;
+  }
+
+  _pokazSkan() {
+    if (!this._bSkan) return;
+    const p = this._procentSkanu();
+    const trwa = p !== null;
+    if (this._czekaSkan && trwa === this._czekaSkan.trwa) return;
+    if (this._czekaSkan) clearTimeout(this._czekaSkan.zegar);
+    this._czekaSkan = null;
+    this._bSkan.querySelector("span").textContent = trwa ? `Uczę się ostrości: ${p}% (dotknij, by przerwać)` : "Naucz ostrości od nowa";
+    this._bSkan.classList.toggle("on", trwa);
+    this._bSkan.setAttribute("aria-pressed", String(trwa));
+  }
+
+  _przelaczSkan() {
+    if (this._czekaSkan) return;
+    const trwa = this._procentSkanu() !== null;
+    if (this._stanOszczedzania() === "Śpi") {
+      this._info("Kamera śpi, najpierw ją obudź");
+      return;
+    }
+    if (!trwa && !confirm("Kamera przez około 20 minut będzie się sama obracać i przybliżać po całym zakresie. Zacząć?")) return;
+    this._bSkan.querySelector("span").textContent = trwa ? "Przerywam…" : "Zaczynam…";
+    const zegar = setTimeout(() => {
+      this._czekaSkan = null;
+      this._pokazSkan();
+      this._info("Kamera nie potwierdziła");
+    }, 15000);
+    this._czekaSkan = { trwa, zegar };
+    this._ptz({ move_mode: "GotoPreset", preset: "PresetToken_106" });
   }
 
   _stanOszczedzania() {
@@ -385,6 +423,7 @@ class KameraPtzCard extends HTMLElement {
         .sledz ha-icon { --mdc-icon-size: 28px; }
         .ustawienia, .swiatla { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
         .swiatla { margin-top: 16px; }
+        .ustawienia .skan { grid-column: 1 / -1; }
         .ustawienia button, .swiatla button { padding: 0 6px; height: 52px; display: flex; align-items: center; justify-content: center; gap: 8px; font: inherit; font-size: 14px; }
         .ustawienia ha-icon, .swiatla ha-icon { --mdc-icon-size: 22px; }
         .opis { margin-top: 10px; font-size: 13px; color: var(--secondary-text-color); text-align: center; }
@@ -395,6 +434,7 @@ class KameraPtzCard extends HTMLElement {
         <div class="ustawienia">
           <button class="zapis" title="Zapisz to miejsce jako domek"><ha-icon icon="mdi:home-edit"></ha-icon><span>Zapisz domek</span></button>
           <button class="szybkosc" title="Szybkość obracania strzałkami"><ha-icon></ha-icon><span></span></button>
+          ${this._c.skan ? `<button class="skan" title="Kamera obejrzy cały zakres i zapamięta ostrość, żeby potem ustawiać ją od razu"><ha-icon icon="mdi:image-filter-center-focus"></ha-icon><span></span></button>` : ""}
         </div>
         <div class="swiatla"></div>
         <div class="opis">Przytrzymaj strzałkę lub lupę, a kamera obraca się lub przybliża do puszczenia. Kliknięcie to mały krok. Ostrość ustawia się na końcu.</div>
@@ -405,7 +445,10 @@ class KameraPtzCard extends HTMLElement {
     this._bZapis.addEventListener("click", () => this._zapiszDom());
     this._bSzybkosc = this.shadowRoot.querySelector(".szybkosc");
     this._bSzybkosc.addEventListener("click", () => this._zmienSzybkosc());
+    this._bSkan = this.shadowRoot.querySelector(".skan");
+    if (this._bSkan) this._bSkan.addEventListener("click", () => this._przelaczSkan());
     if (this._hass) this._pokazSzybkosc();
+    this._pokazSkan();
     const siatka = this.shadowRoot.querySelector(".siatka");
     const pola = [
       ["Oddal", "mdi:magnify-minus", { zoom: "ZOOM_OUT" }],
