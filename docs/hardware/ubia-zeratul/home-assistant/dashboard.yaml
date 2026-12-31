@@ -12,7 +12,7 @@ sections:
     cards:
       - type: tile
         entity: sensor.kamera_bateria
-        name: Ładuje się
+        name: Bateria, prąd podłączony
         icon: mdi:battery-charging
         color: green
         grid_options: { columns: 6 }
@@ -55,6 +55,20 @@ sections:
         grid_options: { columns: 6 }
         visibility:
           - { condition: state, entity: sensor.kamera_karta, state_not: "Podłączona" }
+      - type: tile
+        entity: sensor.kamera_wifi
+        name: WiFi
+        icon: mdi:wifi
+        color: blue
+        grid_options: { columns: 6 }
+        tap_action: { action: more-info, entity: sensor.kamera_sygnal_wifi }
+      - type: tile
+        entity: sensor.kamera_panel
+        name: Panel słoneczny
+        icon: mdi:solar-power-variant
+        color: amber
+        grid_options: { columns: 6 }
+        tap_action: { action: more-info, entity: sensor.kamera_napiecie_baterii }
       - type: picture-entity
         entity: camera.CAMERA_profile_0
         name: Obiektyw ruchomy

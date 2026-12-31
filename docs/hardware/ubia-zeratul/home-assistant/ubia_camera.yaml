@@ -1,5 +1,5 @@
-# Home Assistant package for the UBIA Zeratul camera: battery, power, memory
-# card, speed of turning, following people, power saving.
+# Home Assistant package for the UBIA Zeratul camera: battery, power, solar
+# panel, Wi-Fi, memory card, speed of turning, following people, power saving.
 #
 # Copy to config/packages/ubia_camera.yaml. configuration.yaml needs:
 #   homeassistant:
@@ -25,6 +25,21 @@ input_number:
     max: 100
     mode: box
     unit_of_measurement: "%"
+  kamera_sygnal_odczyt:
+    name: Kamera sygnal odczyt
+    icon: mdi:wifi
+    min: -127
+    max: 0
+    mode: box
+    unit_of_measurement: dBm
+  kamera_napiecie_odczyt:
+    name: Kamera napiecie odczyt
+    icon: mdi:flash
+    min: 0
+    max: 5
+    step: 0.001
+    mode: box
+    unit_of_measurement: V
 
 input_boolean:
   kamera_prad_odczyt:
@@ -51,6 +66,16 @@ input_select:
     icon: mdi:leaf
     options: ["Wyłączone", "Czuwa", "Na kablu", "Śpi"]
 
+# How fast the battery fills or empties, in percent per hour.
+sensor:
+  - platform: derivative
+    name: Kamera zmiana baterii
+    source: sensor.kamera_bateria
+    round: 1
+    unit_time: h
+    time_window: "00:30:00"
+    max_sub_interval: "00:05:00"
+
 template:
   - sensor:
       - name: Kamera bateria
@@ -69,6 +94,46 @@ template:
           {% if is_state('input_boolean.kamera_prad_odczyt', 'off') %}Na baterii
           {%- elif states('input_number.kamera_bateria_odczyt') | int(0) >= 100 %}Prąd, naładowana
           {%- else %}Prąd, ładuje się{% endif %}
+      # The camera only knows whether there is power from outside, not how much.
+      # What the panel really gives shows in the battery.
+      - name: Kamera panel
+        unique_id: ubia_kamera_panel
+        availability: *fresh
+        state: >-
+          {% set d = states('sensor.kamera_zmiana_baterii') | float(0) %}
+          {%- set t = ', ' ~ ('+' if d > 0 else '−') ~ (d | abs | round | int) ~ '%/h' %}
+          {%- if is_state('input_select.kamera_oszczedzanie', 'Śpi') -%}
+          {{ 'Śpi, ładuje' ~ t if d > 3 else 'Śpi, spada' ~ t if d < -3 else 'Śpi, bez zmian' }}
+          {%- elif is_state('input_boolean.kamera_prad_odczyt', 'off') -%}Nie daje prądu
+          {%- elif now() - states.input_boolean.kamera_prad_odczyt.last_changed < timedelta(minutes=20) -%}Podłączony, mierzę
+          {%- elif d > 3 -%}Ładuje{{ t }}
+          {%- elif d < -3 -%}Za słaby{{ t }}
+          {%- else -%}Podtrzymuje baterię
+          {%- endif %}
+      - name: Kamera napiecie baterii
+        unique_id: ubia_kamera_napiecie
+        device_class: voltage
+        state_class: measurement
+        unit_of_measurement: V
+        availability: >-
+          {{ states.input_number.kamera_napiecie_odczyt is not none and
+             now() - states.input_number.kamera_napiecie_odczyt.last_reported < timedelta(minutes=5) }}
+        state: "{{ states('input_number.kamera_napiecie_odczyt') | float(0) }}"
+      - name: Kamera sygnal WiFi
+        unique_id: ubia_kamera_sygnal
+        device_class: signal_strength
+        state_class: measurement
+        unit_of_measurement: dBm
+        availability: &signal >-
+          {{ states.input_number.kamera_sygnal_odczyt is not none and
+             now() - states.input_number.kamera_sygnal_odczyt.last_reported < timedelta(minutes=5) }}
+        state: "{{ states('input_number.kamera_sygnal_odczyt') | int(0) }}"
+      - name: Kamera WiFi
+        unique_id: ubia_kamera_wifi
+        availability: *signal
+        state: >-
+          {% set s = states('input_number.kamera_sygnal_odczyt') | int(-127) %}
+          {{- 'Bardzo dobry' if s >= -55 else 'Dobry' if s >= -67 else 'Słaby' if s >= -77 else 'Bardzo słaby' }}, {{ s | string | replace('-', '−') }} dBm
       - name: Kamera karta
         unique_id: ubia_kamera_karta
         availability: *fresh
@@ -141,6 +206,16 @@ automation:
             target: { entity_id: input_select.kamera_oszczedzanie }
             data:
               option: "{{ {'off': 'Wyłączone', 'awake': 'Czuwa', 'power': 'Na kablu', 'sleep': 'Śpi'}[trigger.data.eco] }}"
+      - if: "{{ trigger.data.rssi | default(0) | int(0) in range(-127, 0) }}"
+        then:
+          - action: input_number.set_value
+            target: { entity_id: input_number.kamera_sygnal_odczyt }
+            data: { value: "{{ trigger.data.rssi | int }}" }
+      - if: "{{ trigger.data.adc | default(0) | int(0) in range(2500, 4500) }}"
+        then:
+          - action: input_number.set_value
+            target: { entity_id: input_number.kamera_napiecie_odczyt }
+            data: { value: "{{ (trigger.data.adc | int * 0.3 / 273) | round(3) }}" }
 
   - id: ubia_kamera_sen
     alias: "Kamera: sen"
@@ -162,3 +237,8 @@ automation:
       - action: input_select.select_option
         target: { entity_id: input_select.kamera_oszczedzanie }
         data: { option: "Śpi" }
+      - if: "{{ trigger.event.data.rssi | default(0) | int(0) in range(-127, 0) }}"
+        then:
+          - action: input_number.set_value
+            target: { entity_id: input_number.kamera_sygnal_odczyt }
+            data: { value: "{{ trigger.event.data.rssi | int }}" }

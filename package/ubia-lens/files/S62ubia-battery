@@ -1,8 +1,9 @@
 #!/bin/sh
-# Report battery level, external power, the memory card, the speed of turning,
-# whether people are being followed and power saving to Home Assistant (a local
-# webhook): at once when one of them but the first changes, otherwise once a
-# minute. "sleep" is the last report before the camera goes to sleep.
+# Report battery level, external power, Wi-Fi signal, the memory card, the speed
+# of turning, whether people are being followed and power saving to Home
+# Assistant (a local webhook): at once when one of them but battery and signal
+# changes, otherwise once a minute. "sleep" is the last report before the camera
+# goes to sleep. The battery has 4.2 V at adc 3822 (volts = adc * 0.3 / 273).
 # /etc/ubia-battery.conf holds URL=http://home-assistant:8123/api/webhook/<id>
 
 CONF=/etc/ubia-battery.conf
@@ -28,7 +29,7 @@ card() {
 space() { [ "$card" = ok ] && df -k $CARD | awk 'END { print "&card_used=" $3 "&card_total=" $2 }'; }
 
 send() {
-	curl -s -f -m 8 -o /dev/null -d "battery=$battery&power=$power&adc=$(value BATTERY_ADC)&speed=$speed&track=$track&eco=$eco&card=$card$(space)" "$URL"
+	curl -s -f -m 8 -o /dev/null -d "battery=$battery&power=$power&adc=$(value BATTERY_ADC)&rssi=$(value RSSI)&speed=$speed&track=$track&eco=$eco&card=$card$(space)" "$URL"
 }
 
 look() {

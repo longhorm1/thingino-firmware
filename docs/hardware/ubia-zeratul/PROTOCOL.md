@@ -79,7 +79,7 @@ byte 0 type, byte 1 total length, bytes 2 and 3 zero, then fixed fields, little 
 | 03 / 04 | CONNECT | network name, passphrase, country, device ID |
 | 05 / 06 | STATUS | connected, addresses, why it woke up, time |
 | 07 | ALIVE_REQ, length 1C | up to four server addresses from byte 4, report interval in seconds at 16 (hex) |
-| 0C | about once a second | signal, battery, external power |
+| 0C | about once a second | signal (signed, at 4), battery at 8 (16 bit, volts = value × 0.3 / 273, 3822 is a full 4.2 V), external power at 10: only yes or no, no voltage or current of the panel |
 | 11 | motion sensor | while awake |
 | 14 | time | the chip keeps time during sleep |
 | 19 | wrong passphrase | |
