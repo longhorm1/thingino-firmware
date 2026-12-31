@@ -240,9 +240,12 @@ automation:
     conditions:
       - "{{ trigger.event.data.battery | default(-1) | int(-1) in range(0, 101) }}"
     actions:
-      - action: input_number.set_value
-        target: { entity_id: input_number.kamera_bateria_odczyt }
-        data: { value: "{{ trigger.event.data.battery | int }}" }
+      # With external power the chip says 100 whatever the battery has.
+      - if: "{{ trigger.event.data.battery | int < 100 or states('input_number.kamera_bateria_odczyt') | float(0) >= 90 }}"
+        then:
+          - action: input_number.set_value
+            target: { entity_id: input_number.kamera_bateria_odczyt }
+            data: { value: "{{ trigger.event.data.battery | int }}" }
       - action: input_select.select_option
         target: { entity_id: input_select.kamera_oszczedzanie }
         data: { option: "Śpi" }
