@@ -34,6 +34,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -72,6 +73,9 @@
 #define NEAR_COUNT     30
 #define LOOKS          3
 #define BELOW          4	/* FINE steps, more than the play of the gears */
+#define POLISH_DOWN    10	/* how far the place found before may be off */
+#define POLISH_STEP    2
+#define POLISH_COUNT   12
 #define STEP_MS        3
 #define SETTLE_MS      130
 #define SWEEP_MS       15	/* while looking for the place on the move */
@@ -350,20 +354,52 @@ static int json_int(const char *s, const char *key)
 	return p ? atoi(p + strlen(key)) : 0;
 }
 
-/* The sharpness of the next frame: 1 for a flat picture, so never 0. */
-static int get_fv(uint32_t *fv)
+/*
+ * How sharp a whole frame of the main stream is: the mean second derivative of
+ * 2x2 means, two pixels apart, in thousandths of a grey level. The small frames
+ * above are blind to the last few focus steps, and even read a little lower at
+ * the best place, but there half of the detail of the full picture is at stake.
+ * This one has a narrow peak, so it is only good once the place is nearly right.
+ */
+static uint32_t detail(const uint8_t *y, int w, int h)
 {
-	static uint8_t frame[MAX_W * MAX_H];
+	uint64_t sum = 0;
+	uint32_t total = 0;
+
+	for (int row = 48; row < h - 48; row += 2) {
+		const uint8_t *p = y + row * w, *q = p + w;
+		const uint8_t *u = p - 2 * w, *v = q - 2 * w;
+		const uint8_t *d = p + 2 * w, *e = q + 2 * w;
+
+		for (int x = 16; x < w - 16; x += 2) {
+			int m = p[x] + p[x + 1] + q[x] + q[x + 1], h2, v2;
+
+			if (m > GLARE * 4)
+				continue;
+			h2 = abs(2 * m - (p[x - 2] + p[x - 1] + q[x - 2] + q[x - 1])
+				 - (p[x + 2] + p[x + 3] + q[x + 2] + q[x + 3]));
+			v2 = abs(2 * m - (u[x] + u[x + 1] + v[x] + v[x + 1])
+				 - (d[x] + d[x + 1] + e[x] + e[x + 1]));
+			sum += h2 > v2 ? h2 : v2;
+			total++;
+		}
+	}
+	return total ? sum * 250 / total : 0;
+}
+
+/* Has the next frame of a stream written to a file and opens that. */
+static int grab(int channel, int *w, int *h)
+{
 	uint8_t hdr[2];
 	char buf[512];
-	int ret = -1, w, h, n, fd = unix_connect(rvd_path, 2000);
+	int ret = -1, n, fd = unix_connect(rvd_path, 2000);
 	size_t len;
 
 	if (fd < 0)
 		return -1;
 	n = snprintf(buf + 2, sizeof(buf) - 2,
-		     "{\"cmd\":\"save\",\"format\":\"raw\",\"channel\":1,\"file\":\"%s\"}",
-		     frame_path);
+		     "{\"cmd\":\"save\",\"format\":\"raw\",\"channel\":%d,\"file\":\"%s\"}",
+		     channel, frame_path);
 	buf[0] = n >> 8;
 	buf[1] = n;
 	if (write(fd, buf, n + 2) == n + 2 && !read_full(fd, hdr, 2)) {
@@ -376,17 +412,43 @@ static int get_fv(uint32_t *fv)
 	close(fd);
 	if (ret)
 		return -1;
-	w = json_int(buf, "\"width\":");
-	h = json_int(buf, "\"height\":");
+	*w = json_int(buf, "\"width\":");
+	*h = json_int(buf, "\"height\":");
 	fd = open(frame_path, O_RDONLY);
+	unlink(frame_path);
+	return fd;
+}
+
+/* The sharpness of the next frame: 1 for a flat picture, so never 0. */
+static int get_fv(uint32_t *fv)
+{
+	static uint8_t frame[MAX_W * MAX_H];
+	int ret, w, h, fd = grab(1, &w, &h);
+
 	if (fd < 0)
 		return -1;
 	ret = w > 0 && h > 0 && w <= MAX_W && h <= MAX_H ? read_full(fd, frame, w * h) : -1;
 	close(fd);
-	unlink(frame_path);
 	if (ret)
 		return -1;
 	*fv = sharpness(frame, w, h) + 1;
+	return 0;
+}
+
+static int get_detail(uint32_t *fv)
+{
+	int w, h, fd = grab(0, &w, &h);
+	uint8_t *y;
+
+	if (fd < 0)
+		return -1;
+	y = w > 64 && h > 128 && lseek(fd, 0, SEEK_END) >= (off_t)w * h ?
+		mmap(NULL, (size_t)w * h, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+	close(fd);
+	if (y == MAP_FAILED)
+		return -1;
+	*fv = detail(y, w, h) + 1;
+	munmap(y, (size_t)w * h);
 	return 0;
 }
 
@@ -549,6 +611,69 @@ static int back_to(int back, uint32_t best, uint32_t *result)
 	return *result >= best / 2 ? 0 : -1;
 }
 
+/*
+ * The last few steps, judged by the full picture. Always up from below, for the
+ * play of the gears. Nothing is lost if this fails, the place was good before.
+ */
+static void polish(void)
+{
+	uint32_t v[POLISH_COUNT + 1], best = 0, low = UINT32_MAX, now = 0, before;
+	int i, best_i = 0, tries = 0;
+
+again:
+	focus(-POLISH_DOWN - BELOW * FINE);
+	focus(BELOW * FINE);
+	for (i = 0; i <= POLISH_COUNT; i++) {
+		if (i)
+			focus(POLISH_STEP);
+		if (stop || cancelled || get_detail(&v[i]))
+			return;
+		if (verbose)
+			printf(" %u", (unsigned)v[i]);
+		if (v[i] < low)
+			low = v[i];
+		if (v[i] > best) {
+			best = v[i];
+			best_i = i;
+		}
+		/* There are little false peaks; the real one stands out. */
+		if (i - best_i >= 2 && best_i && best / 2 > low && v[i] < best / 100 * 85)
+			break;
+	}
+	if (i > POLISH_COUNT)
+		i = POLISH_COUNT;
+	if (verbose)
+		printf(" : detail %u, %d back\n", (unsigned)best, i - best_i);
+	if (!best_i && !tries++) {	/* it is farther down */
+		focus(-i * POLISH_STEP);
+		best = 0;
+		goto again;
+	}
+	/* To just below it, then single steps: the peak is that narrow. */
+	focus(-(i - best_i + 1) * POLISH_STEP - BELOW * FINE);
+	focus(BELOW * FINE);
+	if (best < low + low / 20) {	/* flat, dark or foggy: back to the middle */
+		focus(POLISH_STEP);
+		return;
+	}
+	for (i = 0, before = 0; i < 3 * POLISH_STEP; i++, before = now) {
+		if (stop || cancelled || get_detail(&now))
+			return;
+		if (verbose)
+			printf(" %u", (unsigned)now);
+		if (now < before && before >= best / 100 * 85) {	/* one too far */
+			focus(-1 - BELOW * FINE);
+			focus(BELOW * FINE);
+			break;
+		}
+		if (now >= best)
+			break;
+		focus(1);
+	}
+	if (verbose)
+		printf(" : done\n");
+}
+
 /* From the lower end up in coarse steps, around the best place in fine ones. */
 static int autofocus(uint32_t *result)
 {
@@ -563,7 +688,8 @@ static int autofocus(uint32_t *result)
 	back = scan(FINE, SETTLE_MS, 4 * COARSE / FINE, 5, 70, &best, &len);
 	if (back < 0)
 		return -1;
-	back_to(back, best, result);
+	if (!back_to(back, best, result))
+		polish();
 	/* That went to the end of the travel, which is not counted. */
 	moved = offset;
 	zoomed = 0;
@@ -603,6 +729,7 @@ static int refocus(uint32_t *result)
 			return -1;
 		if (back == len || back_to(back, best, result))
 			break;
+		polish();
 		/* Steps past the end get lost, so counting on would drift. */
 		if (zoomed)
 			offset = moved;
