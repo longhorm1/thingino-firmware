@@ -32,7 +32,9 @@ filter() {
 	trap - INT TERM
 	echo "$1" >"$STATE"
 	# ric switches only the first sensor to black and white.
-	raptorctl rvd set-saturation $colour --sensor 1 >/dev/null 2>&1
+	# If S31raptor had to do without the second one: the ISP driver crashes, and
+	# takes the control of rvd with it.
+	[ -e /run/raptor-one-lens.conf ] || raptorctl rvd set-saturation $colour --sensor 1 >/dev/null 2>&1
 }
 
 watch() {

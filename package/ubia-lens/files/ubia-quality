@@ -12,6 +12,7 @@ BEST=3500000
 HOLD=150
 STATE=/run/ubia-quality
 LOCK=/run/ubia-quality.lock
+ONE_LENS=/run/raptor-one-lens.conf	# S31raptor had to do without the fixed one
 
 uptime_s() { read -r up _ </proc/uptime; echo "${up%.*}"; }
 
@@ -25,11 +26,12 @@ configured() {
 
 normal() {
 	raptorctl rvd set-bitrate 0 "$(configured stream0 1800000)"
-	raptorctl rvd set-bitrate 2 "$(configured sensor1_stream0 1200000)"
+	[ -e $ONE_LENS ] || raptorctl rvd set-bitrate 2 "$(configured sensor1_stream0 1200000)"
 }
 
 case "$1" in
 	0 | 1)
+		[ "$1" = 1 ] && [ -e $ONE_LENS ] && exit 0
 		was=
 		[ -f $STATE ] && read -r was _ <$STATE
 		echo "$1 $(($(uptime_s) + HOLD))" >$STATE
