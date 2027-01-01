@@ -12,13 +12,6 @@ start() {
 	[ "$(cat $CONF 2>/dev/null)" = on ] || return 0
 	running && return 0
 	[ -x $DAEMON ] || return 1
-	# S31raptor had to do without the fixed lens. rvd answers for its channel all
-	# the same, with the picture of the moving one: the head would turn wrong.
-	if [ -e /run/raptor-one-lens.conf ]; then
-		logger -t ubia-track "needs the fixed lens"
-		echo failed >/run/ubia-track.state
-		return 1
-	fi
 	rm -f /run/ubia-track.hold
 	# It would log every single frame that is taken.
 	raptorctl rvd set-log-level warn

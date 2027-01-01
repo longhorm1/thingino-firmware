@@ -235,6 +235,9 @@ scp -O stock/lib/libvenus.so stock/lib/libpersonDet_inf.so stock/lib/person_det_
 Zrestartuj kamerę. Reszta działa bez tych plików. Bez nich śledzenie pokazuje błąd,
 a sen opiera się tylko na czujniku ruchu.
 
+Gdy nieruchomy obiektyw nie odpowiada, śledzenie działa na samym ruchomym. Zauważa wtedy tylko osoby
+w swoim kadrze, a gdy kogoś zgubi, obraca się raz w stronę, w którą ta osoba szła.
+
 ## Krok 6: Home Assistant
 
 **Obraz i sterowanie.** Dodaj integrację *ONVIF* z adresem kamery, portem 80 oraz

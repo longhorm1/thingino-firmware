@@ -237,6 +237,9 @@ scp -O stock/lib/libvenus.so stock/lib/libpersonDet_inf.so stock/lib/person_det_
 Restart the camera. Everything else works without these files. Without them,
 "follow people" shows an error, and sleep relies on the motion sensor alone.
 
+If the fixed lens does not answer, following goes on with the moving lens alone. It then notices only
+people in its own picture, and when it loses one it turns once the way that person went.
+
 ## Step 6: Home Assistant
 
 **Picture and control.** Add the integration *ONVIF* with the address of the

@@ -14,6 +14,10 @@
  * When nobody has been seen for a minute the head goes home, also from where
  * somebody turned it by hand.
  *
+ * Without the fixed lens (see S31raptor) the moving one has to find people by
+ * itself. When it loses one it turns once the way that person went, and looks
+ * around at no zoom from there.
+ *
  * The camera may hang from a ceiling or stand on a table. The detector only
  * knows people the right way up, so every now and then it gets the picture
  * turned round, and more often once that has shown somebody.
@@ -70,6 +74,7 @@
 #define SEEN_FIRST 2		/* looks in a row that must show somebody */
 #define WATCH_MS   220
 #define GONE_MS    700		/* then ask the fixed lens */
+#define CHASE_S    1.5f		/* without the fixed lens: how far after somebody */
 #define WIDE_MS    1500		/* then zoom out */
 #define LOST_MS    10000	/* then watch out for anybody again */
 #define HOME_MS    60000	/* nobody for this long: go home */
@@ -762,16 +767,26 @@ static struct {
 	long long zoomed, still;
 	float size;		/* height at no zoom, in pixels */
 	int small;		/* looks */
+	int chased;		/* turned the way the person went */
 	struct aim guess;	/* of the fixed lens; counts when it says so twice */
 	long long guessed;
 	long long glanced, only;	/* until then nobody else will do */
 	int walks;		/* glances in a row that saw another one walk */
 } who;
 
+/*
+ * S31raptor had to do without the fixed lens. rvd answers for its channel all
+ * the same, with the picture of the moving one, which would mislead the head.
+ */
+static int one_lens(void)
+{
+	return !access("/run/raptor-one-lens.conf", F_OK);
+}
+
 static int look(int channel, struct person *p, int max)
 {
 	long long t0 = now_ms(), t1;
-	int n = grab(channel) ? -1 : 0;
+	int n = (channel == FIXED && one_lens()) || grab(channel) ? -1 : 0;
 
 	t1 = now_ms();
 	if (!n)
@@ -958,6 +973,12 @@ static int follow(void)
 				head_turn(to.pan, to.tilt);
 			return 1;
 		}
+		if (!who.chased && who.seen && one_lens()) {
+			who.chased = 1;
+			if (fabsf(who.v_pan) > 40 || fabsf(who.v_tilt) > 40)
+				head_turn(who.at.pan + who.v_pan * CHASE_S,
+					  who.at.tilt + who.v_tilt * CHASE_S);
+		}
 		if (t - who.any > WIDE_MS && lens.to > 0)
 			lens_zoom(0);
 		return t - who.any < LOST_MS;
@@ -974,6 +995,7 @@ static int follow(void)
 	who.at = a[pick];
 	who.size = (p[pick].y2 - p[pick].y1) / ratio;
 	who.seen = who.any = t0;
+	who.chased = 0;
 	note_seen();
 
 	/* Lead somebody who walks, but not the noise of somebody who stands. */
@@ -1009,7 +1031,7 @@ static void watch(void)
 {
 	static int turn, hits, usual;
 	struct person p[16];
-	int channel = turn++ & 1 ? MOVING : FIXED, n, i;
+	int channel = turn++ & 1 || one_lens() ? MOVING : FIXED, n, i;
 	long long t = now_ms(), left;
 
 	/* Two looks of six are for the other way up, unless there was somebody. */
