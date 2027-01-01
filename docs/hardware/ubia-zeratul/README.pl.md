@@ -353,6 +353,7 @@ jeszcze próbowany).
 | Po restarcie nie ma WiFi | Restartuj poleceniem `reboot`, ono przechodzi przez układ zasilania. |
 | Zła godzina | Układ WiFi połyka odpowiedzi NTP. Kamera bierze czas przez HTTP i potrzebuje do tego internetu; można go też ustawić ręcznie. |
 | Brak obrazu po zapisie ustawień wideo | Przy dwóch obiektywach obraz może wystartować tylko raz na uruchomienie, więc kamera sama się restartuje. Poczekaj minutę. |
+| Brak obrazu z nieruchomego obiektywu, w logu „the fixed lens does not answer” | Sensor nie odzywa się na i2c3: sprawdź jego taśmę, przy odłączonej baterii. Do tego czasu kamera działa na samym ruchomym obiektywie i przy każdym starcie próbuje znów obu. |
 | Fioletowy obraz przez kilka sekund | Zgubione linie ruchomego obiektywu. Leczy to `S32ubia-csi`; sprawdź, czy się uruchomił. |
 | Kamera nie zasypia | Zasilanie z kabla, ktoś ogląda albo brak serwera: `cat /run/ubia-eco.state /tmp/hi3861_status`, `logread \| grep -i eco` |
 

@@ -6,7 +6,8 @@
 
 case "$1" in
 	start)
-		grep -q "^\[sensor1\]" /etc/raptor.conf || exit 0
+		# Also when the fixed lens is missing: no picture is better than the wrong one
+		grep -q "^\[sensor1\]" /etc/raptor.conf || [ -e /run/raptor-one-lens.conf ] || exit 0
 		tmp=$(mktemp)
 		echo '{"profiles":{"stream1":{}}}' >"$tmp"
 		url=$(jct /etc/onvif.json get profiles.stream0.url)

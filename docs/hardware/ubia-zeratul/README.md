@@ -356,6 +356,7 @@ continue with step 4. Take a `uenv.txt` along on the card. (This is the usual wa
 | No Wi-Fi after a restart | Restart with `reboot`, which goes through the power controller. |
 | Wrong time | The Wi-Fi chip swallows NTP answers. The camera takes the time over HTTP and needs internet access for it, or set it by hand. |
 | No picture after saving video settings | With two lenses the video can start only once per boot, so the camera restarts itself. Wait a minute. |
+| No picture from the fixed lens, log says "the fixed lens does not answer" | The sensor is silent on i2c3: check its ribbon cable, with the battery off. Until then the camera works with the moving lens alone and tries both again at every start. |
 | Purple picture for seconds | Lost lines of the moving lens. `S32ubia-csi` cures it; check that it ran. |
 | Camera does not sleep | External power, somebody watching, or no server: `cat /run/ubia-eco.state /tmp/hi3861_status`, `logread \| grep -i eco` |
 

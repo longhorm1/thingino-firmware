@@ -20,8 +20,11 @@ FRAMES=/proc/jz/isp/isp-w02
 WHITE_BALANCE="420 420"
 
 running() {
-	# "(FRAMES, 0, 0, 0), (FRAMES, 0, 0, 0), ..." of both lenses
-	sed -n 2p $FRAMES 2>/dev/null | grep -qE '^\([1-9][0-9]*,[^)]*\), \([1-9]'
+	# "(FRAMES, 0, 0, 0), (FRAMES, 0, 0, 0), ..." of both lenses, or of the moving
+	# one if S31raptor had to go on without the fixed one
+	both=', \([1-9]'
+	[ -e /run/raptor-one-lens.conf ] && both=
+	sed -n 2p $FRAMES 2>/dev/null | grep -qE "^\([1-9][0-9]*,[^)]*\)$both"
 }
 
 apply() {
