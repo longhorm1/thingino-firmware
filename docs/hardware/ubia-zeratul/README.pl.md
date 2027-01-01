@@ -236,7 +236,8 @@ Zrestartuj kamerę. Reszta działa bez tych plików. Bez nich śledzenie pokazuj
 a sen opiera się tylko na czujniku ruchu.
 
 Gdy nieruchomy obiektyw nie odpowiada, śledzenie działa na samym ruchomym. Zauważa wtedy tylko osoby
-w swoim kadrze, a gdy kogoś zgubi, obraca się raz w stronę, w którą ta osoba szła.
+w swoim kadrze, a gdy kogoś zgubi, obraca się raz w stronę, w którą ta osoba szła,
+i po 15 sekundach (zamiast po minucie) wraca na domek.
 
 ## Krok 6: Home Assistant
 

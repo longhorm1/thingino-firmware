@@ -15,8 +15,8 @@
  * somebody turned it by hand.
  *
  * Without the fixed lens (see S31raptor) the moving one has to find people by
- * itself. When it loses one it turns once the way that person went, and looks
- * around at no zoom from there.
+ * itself. When it loses one it turns once the way that person went, zooms out,
+ * and is home again within a quarter of a minute: it sees too little from there.
  *
  * The camera may hang from a ceiling or stand on a table. The detector only
  * knows people the right way up, so every now and then it gets the picture
@@ -78,6 +78,7 @@
 #define WIDE_MS    1500		/* then zoom out */
 #define LOST_MS    10000	/* then watch out for anybody again */
 #define HOME_MS    60000	/* nobody for this long: go home */
+#define HOME_ALONE_MS 15000	/* the same after losing one without the fixed lens */
 #define HOLD_S     20		/* leave the head alone after a turn by hand */
 
 #define OTHER_COST 220		/* that far off it must be somebody else */
@@ -626,7 +627,17 @@ static void go_home(void)
 }
 
 static long long nobody;	/* since when there is nobody, or the hand let go */
+static int lost;			/* somebody went out of sight */
 static int away = 1;		/* not at home, as far as is known here */
+
+/*
+ * S31raptor had to do without the fixed lens. rvd answers for its channel all
+ * the same, with the picture of the moving one, which would mislead the head.
+ */
+static int one_lens(void)
+{
+	return !access("/run/raptor-one-lens.conf", F_OK);
+}
 
 /* Goes home from wherever the head is, when there was nobody for a while. */
 static void home_if_nobody(void)
@@ -634,12 +645,12 @@ static void home_if_nobody(void)
 	static float pan = -1, tilt;	/* home, once the head has got there */
 	long long t = now_ms();
 
-	if (t - nobody < HOME_MS || head_read() || head.busy)
+	if (t - nobody < (lost && one_lens() ? HOME_ALONE_MS : HOME_MS) || head_read() || head.busy)
 		return;
 	nobody = t;
 	if (away || (pan >= 0 && hypotf(head.pan - pan, head.tilt - tilt) > 5)) {
 		go_home();
-		away = 0;
+		away = lost = 0;
 		pan = -1;
 	} else if (pan < 0) {
 		pan = head.pan;
@@ -689,6 +700,7 @@ static int held(void)
 		return 0;
 	nobody = now_ms() - (t - st.st_mtime) * 1000LL;
 	away = 1;
+	lost = 0;
 	return 1;
 }
 
@@ -773,15 +785,6 @@ static struct {
 	long long glanced, only;	/* until then nobody else will do */
 	int walks;		/* glances in a row that saw another one walk */
 } who;
-
-/*
- * S31raptor had to do without the fixed lens. rvd answers for its channel all
- * the same, with the picture of the moving one, which would mislead the head.
- */
-static int one_lens(void)
-{
-	return !access("/run/raptor-one-lens.conf", F_OK);
-}
 
 static int look(int channel, struct person *p, int max)
 {
@@ -1071,8 +1074,10 @@ static void watch(void)
 		while (!stop && !held() && follow())
 			;
 		away = 1;
-		if (!held())
+		if (!held()) {
 			nobody = who.any;
+			lost = 1;
+		}
 		set_state("watch");
 		say("watching");
 		return;

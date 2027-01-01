@@ -238,7 +238,8 @@ Restart the camera. Everything else works without these files. Without them,
 "follow people" shows an error, and sleep relies on the motion sensor alone.
 
 If the fixed lens does not answer, following goes on with the moving lens alone. It then notices only
-people in its own picture, and when it loses one it turns once the way that person went.
+people in its own picture, and when it loses one it turns once the way that person went
+and goes home after 15 seconds instead of a minute.
 
 ## Step 6: Home Assistant
 
